@@ -140,7 +140,8 @@ async def _resume_job(
     params = {
         "job_id": job_id,
         "workspace": None,
-        "config_path": str(config_file) if config_file else None,
+        # The conductor's working directory is not the caller's: send an absolute path, as run does.
+        "config_path": str(config_file.resolve()) if config_file else None,
         "no_reload": no_reload,
         "from_sheet": from_sheet,
         # #361: previously collected client-side but never sent — the resume

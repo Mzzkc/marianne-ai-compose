@@ -472,6 +472,25 @@ class TestResumeCommand:
         assert result.exit_code == 1
         assert "not found" in result.stdout.lower()
 
+    def test_resume_sends_an_absolute_config_path(self, tmp_path: Path, monkeypatch) -> None:
+        """A relative --config resolves against the caller's cwd, not the conductor's.
+
+        A relative path reached the conductor, which resolved it against its own cwd, failed
+        to load the score and closed the job on stale state while the CLI said "accepted".
+        """
+        score = tmp_path / "score.yaml"
+        score.write_text("name: s\n")
+        monkeypatch.chdir(tmp_path)
+        captured: dict = {}
+
+        async def fake_route(method: str, params: dict) -> tuple[bool, dict]:
+            captured.update(params)
+            return True, {"status": "accepted", "job_id": "j", "message": "queued"}
+
+        with patch("marianne.daemon.detect.try_daemon_route", side_effect=fake_route):
+            runner.invoke(app, ["resume", "j", "--config", "score.yaml"])
+        assert captured["config_path"] == str(score.resolve())
+
     def test_resume_preserves_unresponsive_conductor(self) -> None:
         from marianne.daemon.exceptions import DaemonUnresponsiveError
 

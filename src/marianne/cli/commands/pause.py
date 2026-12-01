@@ -407,7 +407,7 @@ async def _modify_job(
             # Atomic modify via daemon — CLI returns immediately
             modify_params = {
                 "job_id": job_id,
-                "config_path": str(config_file),
+                "config_path": str(config_file.resolve()),
             }
             try:
                 _, modify_result = await try_daemon_route("job.modify", modify_params)
