@@ -1,8 +1,10 @@
 # ╔══════════════════════════════════════════════════════════════════════════════╗
 # ║        CODEBASE REWRITE — coverage-first, behaviour-bound, refined          ║
 # ║                                                                             ║
-# ║  Patterns: Cathedral Construction + CEGAR Loop + Commissioning Cascade      ║
-# ║            + Rashomon refinement (critics on different models)              ║
+# ║  Patterns (scores/rosetta-corpus/): Cathedral Construction (each iteration  ║
+# ║  chains the next), CEGAR Loop (fix the first failing check, recheck),       ║
+# ║  Commissioning Cascade (unit → integration → functional → differential)     ║
+# ║  and Rashomon refinement (critics on different models)                      ║
 # ║                                                                             ║
 # ║  A rewrite is only as safe as the oracle that checks it, so the oracle is   ║
 # ║  built first and has four tiers:                                            ║
@@ -12,7 +14,7 @@
 # ║               characterization tests written against the source and         ║
 # ║               committed on their own                                        ║
 # ║    unit       `test_command`                                                ║
-# ║    integration`integration_test_command`                                    ║
+# ║    integration `integration_test_command`                                   ║
 # ║    functional `functional_test_command` (black box: CLI, wire, HTTP)        ║
 # ║    differential the same inputs through `source_run_command` and            ║
 # ║               `target_run_command`; outputs must agree. An intended         ║
@@ -263,7 +265,7 @@ concert:
 
 # No job-level cost cap by default: the loops each carry their own
 # `cost_limit_usd`, and on a subscription venue every route prices at $0, so a
-# cap would be inert (V228 names the routes). To stop a run on money, add:
+# cap would be inert (`mzt validate` warns about it and names the routes). To stop a run on money, add:
 #   cost_limits: {enabled: true, max_cost_per_job: 300}
 # and size it from a prior iteration's measured loop spend, not a guess.
 
@@ -727,7 +729,7 @@ prompt:
     One citation per rule is enough; the refiner and the final review read
     the table, not an audit. The sheet has a fixed wall; a report that is
     still being researched when it falls is lost (this lens hit the wall
-    twice on the clamonacc proof while the other two lenses finished in
+    twice on a C-to-Rust test run while the other two lenses finished in
     minutes).
     {% else %}
     Compare the {{ target_language }} structure with the source's: module
@@ -821,7 +823,7 @@ prompt:
     {% endif %}
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# VALIDATIONS — the report is the musician's account; the commands are the oracle
+# VALIDATIONS — the report is the agent's (musician's) account; the commands are the oracle
 #
 # `condition` keys on `stage` (fan-out shifts sheet numbers). Validation
 # commands receive each {variable} as ONE shell-quoted word, which is what
@@ -860,9 +862,9 @@ validations:
 
   # ── 3 Characterization: tests pass against the SOURCE; marker is honest ──
   # THIS pass's commit, not any earlier iteration's: the branch persists across
-  # the chain, so "a test( commit exists" was true before the pass began (the
-  # clamonacc proof's iteration 2 passed eight empty passes on iteration 1's
-  # commits while the musician's quota was exhausted). The log must name the
+  # the chain, so "a test( commit exists" was true before the pass began (a
+  # C-to-Rust test run's iteration 2 passed eight empty passes on iteration 1's
+  # commits while the agent's model quota was exhausted). The log must name the
   # pass that is being validated.
   - type: command_succeeds
     command: |
@@ -1006,7 +1008,7 @@ validations:
     command: |
       # The gate file must exist and carry a verdict before either branch: an
       # absent file used to fall into the RED branch and pass on "no marker",
-      # so a gate musician that wrote nothing passed the gate.
+      # so a gate agent that wrote nothing passed the gate.
       test -f "{workspace}/09-behaviour-gate.md" \
         && grep -qE "\*\*Verdict:\*\*\s*(GREEN|RED)" "{workspace}/09-behaviour-gate.md" || exit 1
       if grep -qE "\*\*Verdict:\*\*\s*GREEN" "{workspace}/09-behaviour-gate.md"; then
