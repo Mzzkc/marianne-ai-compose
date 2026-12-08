@@ -34,6 +34,9 @@ import ledger  # noqa: E402
 import tau2_adapter as T  # noqa: E402
 
 ARMS = ("a", "b", "c")
+# The ledger label of a run. Arm d is arm c conducted by a small model: the job runs as c,
+# the rows say d.
+LABELS = ("a", "b", "c", "d")
 MARKERS = ("tasks-done.txt", "inner-done.txt", "gate-passed.txt")
 AGENT_MODEL = {"a": "anthropic/glm-5.4", "b": "anthropic/glm-5.4"}
 # Text that, found in a worker's captured output, means the worker read the answers.
@@ -67,6 +70,10 @@ def cmd_select(a) -> dict:
     (ws / "tasks").mkdir(exist_ok=True)
     (ws / "task_idx.txt").write_text("0")
     (ws / "arm.txt").write_text(a.arm)
+    label = a.label or a.arm
+    if label not in LABELS or (label == "d" and a.arm != "c"):
+        raise SystemExit(f"label {label!r} does not fit arm {a.arm!r}")
+    (ws / "label.txt").write_text(label)
     _write(ws, "tasklist.json", {"seed": a.seed, "n": a.n, "universe": len(universe), "tasks": tasks,
                                  "bench_pin": T.BENCH_PIN, "retriever": T.RETRIEVER,
                                  "ledger": a.ledger, "run_id": a.run_id})
@@ -239,6 +246,7 @@ def cmd_gate(a) -> dict:
     ws = Path(a.ws)
     tl = _read(ws, "tasklist.json")
     arm = (ws / "arm.txt").read_text().strip()
+    label = (ws / "label.txt").read_text().strip() if (ws / "label.txt").exists() else arm
     errors = []
     if not (ws / "tasks-done.txt").exists():
         errors.append("tasks-done.txt is missing: the task loop did not run to its end")
@@ -247,7 +255,7 @@ def cmd_gate(a) -> dict:
         errors.append("results/ is empty: the benchmark did not run")
     if errors:
         raise SystemExit("gate refuses: " + "; ".join(errors))
-    config = {"arm": arm, "agent_model": AGENT_MODEL.get(arm, "class:fast+review"),
+    config = {"arm": label, "agent_model": AGENT_MODEL.get(arm, "class:fast+review"),
               "user_model": T.DEFAULT_USER_MODEL, "temperature": T.TEMPERATURE, "k": 1,
               "max_steps": 200, "max_errors": 10, "mode": "text", "domain": T.DOMAIN}
     rows = []
@@ -256,9 +264,15 @@ def cmd_gate(a) -> dict:
         r = json.loads(f.read_text()) if f.exists() else {
             "verdict": None, "reason": "no result file for this task", "attempts": 0,
             "wall_seconds": None, "contaminated": False, "extra": {}, "routes": []}
+        if label == "d" and r["routes"]:
+            # The conductor ran once for the whole job: its usage is not split by task, and the
+            # harness gives the score no counts. Recorded as unreported on every row.
+            r["routes"] = r["routes"] + [{"route": "marianne:class-fast", "model": "class:fast",
+                                          "role": "conductor", "input_tokens": None,
+                                          "output_tokens": None, "cached_tokens": None}]
         rows.append(ledger.make_row(
             run_id=tl["run_id"], benchmark=T.NAME, bench_pin=T.BENCH_PIN, retriever=T.RETRIEVER, seed=tl["seed"],
-            task_id=task_id, arm=arm, config=config, verdict=r["verdict"], reason=r["reason"],
+            task_id=task_id, arm=label, config=config, verdict=r["verdict"], reason=r["reason"],
             attempts=r["attempts"], wall_seconds=r["wall_seconds"], routes=r["routes"],
             contaminated=r["contaminated"], extra=r["extra"]))
     ledger.append_run(tl["ledger"], rows, tl["tasks"])
@@ -281,6 +295,7 @@ def main(argv=None) -> int:
             p.add_argument("--seed", type=int, required=True)
             p.add_argument("--n", type=int, required=True)
             p.add_argument("--arm", required=True)
+            p.add_argument("--label", default="")
             p.add_argument("--ledger", required=True)
             p.add_argument("--run-id", required=True)
         if n == "check":

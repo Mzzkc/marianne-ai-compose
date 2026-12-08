@@ -192,11 +192,13 @@ prompt:
     bench_python: "[CHANGE THIS: path to the Python 3.12 interpreter of the benchmark environment]"
     ledger: "[CHANGE THIS: path of the append-only ledger file, outside the repository]"
     run_id: "bx-run"
+    # Ledger label. Empty means the arm letter; the conducted score passes d with arm c.
+    label: ""
     assets: "{{ score_dir }}/assets/orchestration-bench"
   template: |
     {% if stage == 1 %}
     set -e
-    {{ bench_python }} {{ assets }}/bench_run.py select --ws "{{ workspace }}" --bench-dir "{{ bench_dir }}" --seed {{ seed }} --n {{ n }} --arm {{ arm }} --ledger "{{ ledger }}" --run-id "{{ run_id }}"
+    {{ bench_python }} {{ assets }}/bench_run.py select --ws "{{ workspace }}" --bench-dir "{{ bench_dir }}" --seed {{ seed }} --n {{ n }} --arm {{ arm }} --ledger "{{ ledger }}" --run-id "{{ run_id }}" --label "{{ label }}"
     {% elif stage == 2 %}
     set -e
     {{ bench_python }} {{ assets }}/bench_run.py open --ws "{{ workspace }}" --bench-dir "{{ bench_dir }}"

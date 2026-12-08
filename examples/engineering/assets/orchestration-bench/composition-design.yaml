@@ -1,0 +1,128 @@
+# Design gate for the orchestration-bench pair. Checked with the composing skill's check_design.py.
+goal:
+  statement: >
+    Compare four ways of doing the same benchmark tasks (one strong model alone, the same
+    model driven by a score, small workers with one stronger reviewer, and the same
+    conducted by a small model) under one budget accounting, one ledger row per task per arm.
+  observable_completion: >
+    The ledger holds exactly one row per task of the seeded list for the arm that ran, each row
+    with a verdict, tokens by route (UNKNOWN where a route reports none), wall time and attempts.
+authority:
+  project_root: the repository worktree on branch feat/bx2-orchestration-bench
+  mutation: examples/engineering/ only (two scores, assets/orchestration-bench/), README rows, CHANGELOG.md
+  forbidden: src/, plugins/, main, the running conductor, paid API keys
+forces:
+  - name: shared quota
+    evidence: every arm calls the same plan quota; tasks run one at a time, never in parallel
+  - name: unreported usage
+    evidence: supervised sheets give the score no token counts, so the ledger must carry UNKNOWN as a value distinct from 0
+  - name: answer files on disk
+    evidence: the benchmark checkout holds gold answers; arms b and c are audited for reads of them
+  - name: supervised sheets reap helpers
+    evidence: a long-lived environment server cannot survive, so the environment is replayed per call from an append-only log
+stages:
+  - id: select
+    instrument: cli
+    produces: [tasklist.json, check.sh, arm.txt, label.txt]
+    consumers: [open]
+    join_owner: gate
+  - id: open
+    instrument: cli
+    depends_on: [select]
+    produces: [current.json]
+    consumers: [plain, drive, work, grade]
+    join_owner: gate
+  - id: plain
+    instrument: cli
+    deterministic: true
+    depends_on: [open]
+    produces: [results/<task>.json]
+    consumers: [grade]
+    join_owner: gate
+  - id: drive
+    depends_on: [open]
+    produces: [environment action log]
+    consumers: [grade]
+    join_owner: gate
+    sizing: {role: strong model alone at the conversation, tier: strong, effort: medium, tools: [Bash], reason: the arm's whole point is one capable agent conducting alone}
+  - id: work
+    depends_on: [open]
+    produces: [environment action log, held write tickets]
+    consumers: [review, grade]
+    join_owner: gate
+    sizing: {role: small worker, tier: fast, effort: low, tools: [Bash], reason: the arm tests small models doing the work}
+  - id: review
+    depends_on: [work]
+    produces: [ticket decisions]
+    consumers: [work, settle]
+    join_owner: gate
+    sizing: {role: stronger reviewer of every state-changing call, tier: strong, effort: medium, tools: [Bash], reason: a wrong write cannot be undone, so the judge is the stronger model}
+  - id: settle
+    instrument: cli
+    depends_on: [review]
+    produces: [inner-done.txt]
+    consumers: [grade]
+    join_owner: gate
+  - id: grade
+    instrument: cli
+    depends_on: [plain, drive, settle]
+    produces: [results/<task>.json]
+    consumers: [gate]
+    join_owner: gate
+  - id: gate
+    instrument: cli
+    depends_on: [grade]
+    produces: [ledger rows, gate-passed.txt]
+    consumers: [ledger readers]
+    join_owner: gate
+  - id: conduct
+    depends_on: [gate]
+    produces: [child job submission, conductor-done.txt]
+    consumers: [conductor-gate]
+    join_owner: conductor-gate
+    sizing: {role: small conductor of the arm c job, tier: fast, effort: low, tools: [Bash], reason: arm d tests whether a small model can conduct the job}
+  - id: conductor-gate
+    instrument: cli
+    depends_on: [conduct]
+    produces: [gate-passed.txt]
+    consumers: [ledger readers]
+    join_owner: conductor-gate
+context_flow:
+  - {source: benchmark checkout pinned to a commit, destination: tasklist.json, mechanism: adapter draw with a seeded sha256 order}
+  - {source: environment action log, destination: grade, mechanism: replay then the benchmark's own evaluator}
+  - {source: results/<task>.json, destination: ledger, mechanism: gate calls make_row and append_run}
+injections:
+  - {path: assets/orchestration-bench/, destination: every cli sheet, required: true}
+proof_obligations:
+  - control: an unknown token count stays UNKNOWN through every total
+    check: assets/orchestration-bench/selftest_ledger.py
+  - control: a task with no verdict is recorded as no_verdict, a failure, never dropped
+    check: assets/orchestration-bench/selftest_ledger.py
+  - control: two runs of the same seed give comparable rows
+    check: assets/orchestration-bench/selftest_ledger.py
+  - control: the arm d gate refuses when the child left no rows
+    check: conduct.py finish against an empty ledger exits nonzero
+  - control: both scores pass strict validation
+    check: mzt validate --strict on each score
+compatibility:
+  policy: not_applicable
+  rationale: new example scores; no existing score or consumer changes
+  migration_targets: []
+test_disposition:
+  removed: []
+verification_context:
+  source_binding: PYTHONPATH=src for the repository gates; the benchmark runs from its own pinned virtual environment
+  import_probe: python -c "import marianne; print(marianne.__file__)"
+  process_control:
+    one_suite_at_a_time: true
+    yielded_process_cleanup: list the processes this session started and stop each by its process id; none may outlive the sheet
+repair_loop:
+  repair_stage: work
+  reevaluate_stage: gate
+  max_iterations: 8
+  escalation: a task whose pass cap ends with a write still held is no_verdict; a provider rate limit stops the slice and is reported, never retried
+release:
+  stage: gate
+  requires: [gate]
+  candidate_hash_required: true
+  candidate_hash: the ledger row's config_sha and the benchmark pin identify the candidate

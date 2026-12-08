@@ -1,0 +1,123 @@
+# Run with:
+#   mzt run examples/engineering/orchestration-bench-conducted.yaml --job-id bx-d-1 \
+#     --var seed=20261208 --var n=5 \
+#     --var bench_dir=/path/to/benchmark-checkout \
+#     --var bench_python=/path/to/benchmark-venv/bin/python \
+#     --var ledger=/path/to/bench-ledger.jsonl \
+#     --var child_id=bx-d-1-child
+#
+# ╔═══════════════════════════════════════════════════════
+# ║  ORCHESTRATION BENCH, ARM D — arm c conducted by a small model          ║
+# ╠═══════════════════════════════════════════════════════
+# ║  The same small workers and one stronger reviewer as arm c, but the     ║
+# ║  person who submits the job, waits for it and judges the result is a    ║
+# ║  small model working from the conducting commands (mzt wait, next,      ║
+# ║  verdict) and nothing else. The ledger rows carry arm d.                ║
+# ║                                                                         ║
+# ║  Flow: prepare (cli) → conduct (one small-model sheet that submits the  ║
+# ║  child job orchestration-bench.yaml with arm c and label d) → gate      ║
+# ║  (cli: the child's rows are on disk, or refuse).                        ║
+# ║                                                                         ║
+# ║  Unproven when this score was written: whether a sheet may submit and   ║
+# ║  wait on a child job under the supervisor. A first run answers it; the  ║
+# ║  gate refuses on "did not run" if it does not.                          ║
+# ║                                                                         ║
+# ║  Sheets: 3                                                              ║
+# ║  Time: the child's time plus the conductor's polling; see METHOD.md     ║
+# ║  Cost: subscription and free routes only; no per-token API spend        ║
+# ╚═══════════════════════════════════════════════════════
+
+name: orchestration-bench-conducted
+description: >
+  Orchestration benchmark, arm d. A small model conducts the arm c score as a child
+  job through the conducting commands and the ledger gets one row per task, labelled d.
+  A task with no verdict is a failure, never a skip.
+
+workspace: ../../workspaces/orchestration-bench-conducted
+
+workspace_lifecycle:
+  archive_on_fresh: true
+  max_archives: 10
+
+instrument: cli
+instrument_fallbacks: []
+
+instruments:
+  small-conductor:
+    chain:
+      - {profile: opencode, config: {model: zai-coding-plan/glm-5.3-flash, timeout_seconds: 5400}}
+      - {profile: claude-code, config: {model: glm-5.3-flash, tools: [Bash], timeout_seconds: 5400}}
+
+movements:
+  1: {name: Prepare, instrument: cli, instrument_fallbacks: []}
+  2: {name: Conduct, instrument: small-conductor}
+  3: {name: Gate,    instrument: cli, instrument_fallbacks: []}
+
+sheet:
+  size: 1
+  total_items: 3
+  descriptions:
+    1: "Record the plan and clear stale markers"
+    2: "A small model submits the arm c job, waits for it and judges it"
+    3: "Gate: the child's arm d rows are on disk, or refuse"
+  dependencies:
+    2: [1]
+    3: [2]
+  per_sheet_fallbacks:
+    1: []
+    3: []
+
+retry:
+  max_retries: 0
+
+stale_detection:
+  enabled: true
+  idle_timeout_seconds: 3600
+
+prompt:
+  variables:
+    seed: "20261208"
+    n: "5"
+    bench_dir: "[CHANGE THIS: path to the benchmark checkout, pinned to the adapter commit]"
+    bench_python: "[CHANGE THIS: path to the Python 3.12 interpreter of the benchmark environment]"
+    ledger: "[CHANGE THIS: path of the append-only ledger file, outside the repository]"
+    child_id: "bx-d-child"
+    run_id: "bx-run-d"
+    child_score: "{{ score_dir }}/orchestration-bench.yaml"
+    assets: "{{ score_dir }}/assets/orchestration-bench"
+  template: |
+    {% if stage == 1 %}
+    set -e
+    {{ bench_python }} {{ assets }}/conduct.py prepare --ws "{{ workspace }}" --child-id "{{ child_id }}" --run-id "{{ run_id }}" --ledger "{{ ledger }}" --n {{ n }}
+    {% elif stage == 2 %}
+    You conduct one benchmark job. You do not do any task work yourself and you read no
+    file except the output of the commands below.
+
+    1. Submit the job, once:
+       `mzt run {{ child_score }} --job-id {{ child_id }} --var arm=c --var label=d --var seed={{ seed }} --var n={{ n }} --var run_id={{ run_id }} --var bench_dir={{ bench_dir }} --var bench_python={{ bench_python }} --var ledger={{ ledger }}`
+    2. Wait for it: `mzt wait {{ child_id }} --json`. If the state is `wait_expired`, wait again.
+       Stop waiting on `done`, `needs_you` or `conductor_down`.
+    3. Read what needs attention: `mzt next --mine {{ child_id }} --json`, then `mzt verdict {{ child_id }} --json`.
+    4. If the job is `done`, run `touch {{ workspace }}/conductor-done.txt` and stop.
+    5. If it is `needs_you` or the verdict is REWORK, you may submit the same job again with
+       `--fresh` once, and wait for it as in step 2. A second failure: stop, and say which task and why in one line.
+       Never retry a provider rate limit; stop and say so.
+    Do not print or quote provider error text; name its class in a few words.
+    {% elif stage == 3 %}
+    set -e
+    {{ bench_python }} {{ assets }}/conduct.py finish --ws "{{ workspace }}"
+    {% endif %}
+
+validations:
+  - type: command_succeeds
+    command: 'sh {workspace}/check.sh prepared'
+    condition: "stage == 1"
+    description: "The plan was recorded"
+  - type: command_succeeds
+    command: 'sh {workspace}/check.sh child-ran'
+    condition: "stage == 2"
+    description: "The child job left a complete set of arm d rows; the conductor saying it is done is not evidence"
+  - type: command_succeeds
+    command: 'sh {workspace}/check.sh gated'
+    condition: "stage == 3"
+    description: "The gate passed"
