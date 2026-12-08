@@ -264,6 +264,14 @@ prompt:
   variables:
     repo: "[CHANGE THIS: owner/repo the solver closes issues in, e.g. acme/widgets]"
     triage_workspace: "~/workspaces/issue-triage"
+    # Lanes: several solver chains can work one DAG at the same time, each in
+    # its own checkout and its own --job-id. A lane takes only the issues
+    # whose number modulo `lanes` equals `lane`, so no two lanes ever select
+    # the same issue. The default is one lane that takes everything.
+    #   mzt run issue-solver.yaml --job-id issue-solver-lane1 \
+    #     --var lanes=3 --var lane=1 --var project_root=/abs/checkout-1
+    lanes: "1"
+    lane: "0"
     project_root: "[CHANGE THIS: ABSOLUTE path to the project checkout, e.g. /home/me/src/project]"
     preamble: |
       ╔══════════════════════════════════════════════════════════════════════════╗
@@ -334,11 +342,18 @@ prompt:
     dag_path = pathlib.Path("{{ triage_workspace }}/issue-dag.yaml").expanduser()
     dag = yaml.safe_load(dag_path.read_text())
     resolved = set(dag.get("resolved") or [])
+    LANES = max(1, int("{{ lanes }}"))
+    LANE = int("{{ lane }}") % LANES
     # The DAG's `resolved` list is what THIS solver closed. An issue closed by
     # a human or another process since the triage is still "open" to the DAG;
     # ask GitHub before spending a run on it, and fold a closed one into
     # `resolved` so the dependency walk sees it too.
     closed_since = []
+    import fcntl
+    _lock = open(dag_path.with_suffix(".yaml.lock"), "w")
+    fcntl.flock(_lock, fcntl.LOCK_EX)
+    dag = yaml.safe_load(dag_path.read_text())
+    resolved = set(dag.get("resolved") or [])
     for issue in dag["issues"]:
         num = issue["number"]
         if num in resolved:
@@ -362,6 +377,11 @@ prompt:
         if num in resolved:
             continue
         deps = issue.get("depends_on") or []
+        # A lane owns the issues in its share. A dependency in another lane
+        # is waited for like any other: it is satisfied once that lane (or
+        # anyone) has closed it, which the GitHub probe above folds in.
+        if num % LANES != LANE:
+            continue
         if all(d in resolved for d in deps):
             candidates.append(issue)
     if not candidates:
@@ -1070,8 +1090,12 @@ prompt:
     ```bash
     ISSUE_NUM=$(grep -oE 'SELECTED_ISSUE: #[0-9]+' {{ workspace }}/01-selected-issue.md | grep -oE '[0-9]+' | head -1)
     python3 - <<PY
-    import yaml, pathlib, os, tempfile, sys
+    import yaml, pathlib, os, tempfile, sys, fcntl
     dag_path = pathlib.Path("{{ triage_workspace }}/issue-dag.yaml").expanduser()
+    # Lanes share this file. Hold an exclusive lock across the whole
+    # read-modify-write so two lanes finishing together both land.
+    _lock = open(dag_path.with_suffix(".yaml.lock"), "w")
+    fcntl.flock(_lock, fcntl.LOCK_EX)
     dag = yaml.safe_load(dag_path.read_text())
     resolved = dag.setdefault("resolved", [])
     num = $ISSUE_NUM
