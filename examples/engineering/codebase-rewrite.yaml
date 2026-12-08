@@ -32,19 +32,26 @@
 # ║    2  Coverage Baseline    measure source coverage (follows subprocesses)   ║
 # ║    3  Characterize         LOOP: tests against the SOURCE until the floor   ║
 # ║    4  Oracle Inventory     classify tests per tier; differential corpus     ║
-# ║    5  Decomposition        units bound to tests + the structure to mirror   ║
-# ║    6  Gate                 PROCEED / CONVERGED                              ║
-# ║   ┌ behaviour_round LOOP (7-9) until every tier is green (cap 3)            ║
-# ║   │ 7  Unit Loop           inner LOOP: one unit per pass, red → green       ║
-# ║   │ 8  Oracle ×4           unit / integration / functional / differential   ║
-# ║   └ 9  Behaviour Gate      all green + target coverage ≥ floor, else        ║
+# ║   ┌ twin_pass LOOP (5) until the twin gate is clear (cap 3)                 ║
+# ║   │ 5  Twin Gate           prove the oracle can judge a SECOND build:       ║
+# ║   │                        run every check against a textually different    ║
+# ║   │                        twin of the source; rewrite or tag what only     ║
+# ║   │                        reads the source's text (GH #595)                ║
+# ║   └  (the sheet's validation is the deterministic gate; it writes the       ║
+# ║      03t-twin-clear.txt marker only on a clean run)                         ║
+# ║    6  Decomposition        units bound to tests + the structure to mirror   ║
+# ║    7  Gate                 PROCEED / CONVERGED                              ║
+# ║   ┌ behaviour_round LOOP (8-10) until every tier is green (cap 3)           ║
+# ║   │ 8  Unit Loop           inner LOOP: one unit per pass, red → green       ║
+# ║   │ 9  Oracle ×4           unit / integration / functional / differential   ║
+# ║   └ 10 Behaviour Gate      all green + target coverage ≥ floor, else        ║
 # ║                             reopen the failing units                        ║
-# ║   10  Refinement Baseline  metrics + structure map before refining          ║
-# ║   ┌ refine_pass LOOP (11-12) until critics converge (count = passes)        ║
-# ║   │ 11 Critique ×3         idiom / spec / structural fidelity (spread)      ║
-# ║   └ 12 Refine              apply, full oracle per commit, revert red        ║
-# ║   13  Final Review         hard gates + scorecard; CONTINUE or COMPLETE     ║
-# ║   (sheet 13's trigger self-chains; a COMPLETE marker ends the chain)        ║
+# ║   11  Refinement Baseline  metrics + structure map before refining          ║
+# ║   ┌ refine_pass LOOP (12-13) until critics converge (count = passes)        ║
+# ║   │ 12 Critique ×3         idiom / spec / structural fidelity (spread)      ║
+# ║   └ 13 Refine              apply, full oracle per commit, revert red        ║
+# ║   14  Final Review         hard gates + scorecard; CONTINUE or COMPLETE     ║
+# ║   (sheet 14's trigger self-chains; a COMPLETE marker ends the chain)        ║
 # ║                                                                             ║
 # ║  Usage:                                                                     ║
 # ║    1. Copy this score next to the project you are rewriting                 ║
@@ -55,12 +62,13 @@
 # ║                                                                             ║
 # ║  Output (per iteration, in the workspace):                                  ║
 # ║    01-reconnaissance.md   02-coverage.yaml    03-characterization-log.md    ║
-# ║    04-oracle.md           04-differential/    05-rewrite-plan.md            ║
+# ║    04-oracle.md  04b-checks.tsv  03t-twin-gate.md  03t-twin-gate-record.yaml ║
+# ║    04-differential/       05-rewrite-plan.md            (04b-dispositions)  ║
 # ║    06-gate-status.yaml    07-migration-log.md 08-oracle-<tier>.md           ║
 # ║    09-behaviour-gate.md   10-refine-baseline.md                             ║
 # ║    11-critique-<lens>.md  12-refine-log.md    13-final-review.md            ║
 # ║                                                                             ║
-# ║  Sheets: 18 per iteration (13 stages; stage 8 ×4, stage 11 ×3)              ║
+# ║  Sheets: 19 per iteration (14 stages; stage 9 ×4, stage 12 ×3)              ║
 # ║  Time: ~2-8 h per iteration | Cost: loop-bounded (cost_limit_usd per loop)  ║
 # ╚══════════════════════════════════════════════════════════════════════════════╝
 
@@ -97,15 +105,16 @@ movements:
   2:  {name: Coverage Baseline,     instrument: fast,      instrument_config: {timeout_seconds: 1800}}
   3:  {name: Characterize,          instrument: workhorse, instrument_config: {timeout_seconds: 2400}}
   4:  {name: Oracle Inventory,      instrument: strong,    instrument_config: {timeout_seconds: 1200}}
-  5:  {name: Decomposition,         instrument: strong,    instrument_config: {timeout_seconds: 1200}}
-  6:  {name: Gate,                  instrument: fast,      instrument_config: {timeout_seconds: 300}}
-  7:  {name: Unit Loop,             instrument: workhorse, instrument_config: {timeout_seconds: 2400}}
-  8:  {name: Oracle,                instrument: fast,      instrument_config: {timeout_seconds: 1800}}
-  9:  {name: Behaviour Gate,        instrument: strong,    instrument_config: {timeout_seconds: 900}}
-  10: {name: Refinement Baseline,   instrument: fast,      instrument_config: {timeout_seconds: 900}}
-  11: {name: Critique,              instrument: critic,    instrument_config: {timeout_seconds: 2400}}
-  12: {name: Refine,                instrument: workhorse, instrument_config: {timeout_seconds: 2400}}
-  13: {name: Final Review,          instrument: review,    instrument_config: {timeout_seconds: 1200}}
+  5:  {name: Twin Gate,             instrument: strong,    instrument_config: {timeout_seconds: 1800}}
+  6:  {name: Decomposition,         instrument: strong,    instrument_config: {timeout_seconds: 1200}}
+  7:  {name: Gate,                  instrument: fast,      instrument_config: {timeout_seconds: 300}}
+  8:  {name: Unit Loop,             instrument: workhorse, instrument_config: {timeout_seconds: 2400}}
+  9:  {name: Oracle,                instrument: fast,      instrument_config: {timeout_seconds: 1800}}
+  10: {name: Behaviour Gate,        instrument: strong,    instrument_config: {timeout_seconds: 900}}
+  11: {name: Refinement Baseline,   instrument: fast,      instrument_config: {timeout_seconds: 900}}
+  12: {name: Critique,              instrument: critic,    instrument_config: {timeout_seconds: 2400}}
+  13: {name: Refine,                instrument: workhorse, instrument_config: {timeout_seconds: 2400}}
+  14: {name: Final Review,          instrument: review,    instrument_config: {timeout_seconds: 1200}}
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # SHEETS AND FLOW
@@ -113,24 +122,25 @@ movements:
 
 sheet:
   size: 1
-  total_items: 13
+  total_items: 14
   fan_out:
-    8: 4    # oracle tiers: unit, integration, functional, differential
-    11: 3   # critics: idiom, spec, structure
+    9: 4    # oracle tiers: unit, integration, functional, differential
+    12: 3   # critics: idiom, spec, structure
   descriptions:
     1: "Map the source, its dependencies and the specification's drops/adds"
     2: "Measure source coverage the way the tests actually reach the code"
     3: "Characterization pass: cover the next under-covered module against the source"
     4: "Classify every test by tier and build the differential input corpus"
-    5: "Decompose into units bound to tests and to the source structure they mirror"
-    6: "Gate: PROCEED or CONVERGED"
-    7: "Unit loop: adapt the next unit's tests, then write code to pass them"
-    8: "Run one oracle tier against the rewrite"
-    9: "Behaviour gate: every tier green and target coverage at the floor"
-    10: "Record refinement baseline metrics and the structure map"
-    11: "Critique the rewrite through one lens"
-    12: "Refine: apply the critique, keep only edits the whole oracle passes"
-    13: "Final review: hard gates, scorecard, CONTINUE or COMPLETE"
+    5: "Twin gate: prove the oracle can judge a second, textually different build"
+    6: "Decompose into units bound to tests and to the source structure they mirror"
+    7: "Gate: PROCEED or CONVERGED"
+    8: "Unit loop: adapt the next unit's tests, then write code to pass them"
+    9: "Run one oracle tier against the rewrite"
+    10: "Behaviour gate: every tier green and target coverage at the floor"
+    11: "Record refinement baseline metrics and the structure map"
+    12: "Critique the rewrite through one lens"
+    13: "Refine: apply the critique, keep only edits the whole oracle passes"
+    14: "Final review: hard gates, scorecard, CONTINUE or COMPLETE"
   dependencies:
     2: [1]
     3: [2]
@@ -144,6 +154,7 @@ sheet:
     11: [10]
     12: [11]
     13: [12]
+    14: [13]
 
   loops:
     # Characterization: one under-covered module per pass until the source
@@ -162,12 +173,12 @@ sheet:
     # Measured: a 30-unit plan spent $36 over four unit passes (eight units
     # landed, four left) and ended on a $30 cap; the round cap must cover the
     # unit cap times the rounds it allows, or round 2 ends before its gate.
-    7-9:
+    8-10:
       index: behaviour_round
       until: 'file("09-behaviour-green.txt").exists'
       max_iterations: 3
       cost_limit_usd: 240.0
-    7:
+    8:
       index: unit_pass
       until: 'file("07-units-done.txt").exists'
       max_iterations: 12
@@ -182,13 +193,18 @@ sheet:
       until: 'file("12-refine-converged.txt").exists'
       count: 4
       cost_limit_usd: 100.0
+    5:
+      index: twin_pass
+      until: 'file("03t-twin-clear.txt").exists'
+      max_iterations: 3
+      cost_limit_usd: 30.0
 
   # Cathedral loop: the review's success submits the next iteration on the
   # same workspace. A COMPLETE review writes .rewrite-complete, every sheet of
   # the next iteration skips on it (a skip does not cascade, so each sheet
   # carries the test), the review is skipped, and no trigger fires.
   triggers:
-    13:
+    14:
       on_success:
         - concert:
             score: "codebase-rewrite.yaml"
@@ -205,33 +221,34 @@ sheet:
     4:  {command: 'test -f "{workspace}/.rewrite-complete"', description: "Chain complete", timeout_seconds: 10}
     5:  {command: 'test -f "{workspace}/.rewrite-complete"', description: "Chain complete", timeout_seconds: 10}
     6:  {command: 'test -f "{workspace}/.rewrite-complete"', description: "Chain complete", timeout_seconds: 10}
-    7:
-      command: 'test -f "{workspace}/.rewrite-complete" || grep -q "status: CONVERGED" "{workspace}/06-gate-status.yaml"'
-      description: "Chain complete, or no REAL candidates remain"
-      timeout_seconds: 10
+    7:  {command: 'test -f "{workspace}/.rewrite-complete"', description: "Chain complete", timeout_seconds: 10}
     8:
       command: 'test -f "{workspace}/.rewrite-complete" || grep -q "status: CONVERGED" "{workspace}/06-gate-status.yaml"'
-      description: "Chain complete, or nothing was rewritten"
+      description: "Chain complete, or no REAL candidates remain"
       timeout_seconds: 10
     9:
       command: 'test -f "{workspace}/.rewrite-complete" || grep -q "status: CONVERGED" "{workspace}/06-gate-status.yaml"'
       description: "Chain complete, or nothing was rewritten"
       timeout_seconds: 10
+    10:
+      command: 'test -f "{workspace}/.rewrite-complete" || grep -q "status: CONVERGED" "{workspace}/06-gate-status.yaml"'
+      description: "Chain complete, or nothing was rewritten"
+      timeout_seconds: 10
     # Never refine red code: refinement runs only once the behaviour gate
     # wrote its green marker.
-    10:
-      command: 'test -f "{workspace}/.rewrite-complete" || ! test -f "{workspace}/09-behaviour-green.txt"'
-      description: "Chain complete, or behaviour is not green — nothing to refine"
-      timeout_seconds: 10
     11:
       command: 'test -f "{workspace}/.rewrite-complete" || ! test -f "{workspace}/09-behaviour-green.txt"'
-      description: "Chain complete, or behaviour is not green"
+      description: "Chain complete, or behaviour is not green — nothing to refine"
       timeout_seconds: 10
     12:
       command: 'test -f "{workspace}/.rewrite-complete" || ! test -f "{workspace}/09-behaviour-green.txt"'
       description: "Chain complete, or behaviour is not green"
       timeout_seconds: 10
     13:
+      command: 'test -f "{workspace}/.rewrite-complete" || ! test -f "{workspace}/09-behaviour-green.txt"'
+      description: "Chain complete, or behaviour is not green"
+      timeout_seconds: 10
+    14:
       command: 'test -f "{workspace}/.rewrite-complete"'
       description: "Chain complete — skip the review, so its trigger never fires"
       timeout_seconds: 10
@@ -257,6 +274,9 @@ workspace_lifecycle:
     - "archive/**"
     - ".worktrees/**"
     - ".rewrite-complete"
+    - "03t-twin-clear.txt"
+    - "03t-twin-gate-record.yaml"
+    - "03t-twin-weakness.yaml"
     - "04-differential/**"
 
 concert:
@@ -318,6 +338,27 @@ prompt:
     # filename is refused (assets/differential_compare.py).
     source_run_command: "[CHANGE THIS: e.g. python -m mytool]"
     target_run_command: "[CHANGE THIS: e.g. ./target/release/mytool]"
+    # TWIN CONTRACT (oracle portability, GH #595). A twin is a build of the
+    # SOURCE that behaves the same and reads differently; the twin gate runs
+    # every oracle check against it BEFORE anything is rewritten, so a check
+    # that only reads the source's log wording, error text, names or timing is
+    # found while it is still cheap to fix.
+    #   "default"  the shipped helper (assets/source_twin.py prepare) copies
+    #              the tree and mechanically reverses every user-visible
+    #              message string (print/logging/exception arguments); it then
+    #              verifies behaviour on the differential corpus and refuses a
+    #              twin that changed behaviour. Sound for plain Python trees;
+    #              for anything else write a custom command.
+    #   a command  runs from project_root through bash -c; it prepares the
+    #              twin and its LAST stdout line is the command that runs the
+    #              twin (same argv as source_run_command, new build), e.g.
+    #              `make -C .twin 2>/dev/null; echo ./.twin/bin/mytool`.
+    #              Anything it prints before the last line is diagnostics.
+    #   ""         the project DECLARES no twin is possible. The gate records
+    #              a named weakness (03t-twin-weakness.yaml); the final review
+    #              reports it on its face and counts no check as verified
+    #              portable. Never a silent pass.
+    source_twin_command: "default"
     # The branch in project_root every commit lands on (created from HEAD by
     # the first sheet that commits): characterization tests, rewritten units,
     # refinements. Never an untracked tree.
@@ -495,6 +536,93 @@ prompt:
     and the commands each tier runs.
 
     {% elif stage == 5 %}
+    # Twin Gate — pass {{ loops.twin_pass }} (GH #595: oracle portability)
+
+    Read 04-oracle.md. The oracle was written against ONE implementation and
+    may have absorbed its accidents — log wording, error text, names, timing.
+    This pass proves the oracle can judge a SECOND implementation before any
+    rewrite starts, against a TWIN: a build that behaves the same and reads
+    differently. A check that passes on the source and fails on the twin is
+    judging text, not behaviour; against the rewrite it would fail for reasons
+    that are not the rewrite's fault and hide its real bugs.
+
+    **Step 1 — enumerate the oracle as commands.** Write
+    `{{ workspace }}/04b-checks.tsv`: one row per oracle check, TAB-separated:
+    `check_id<TAB>command`. The command runs through `bash -c` and must name
+    `$UNDER_TEST_RUN` exactly once: a command that runs the BUILD UNDER TEST
+    (e.g. `bash -c "$UNDER_TEST_RUN --flag args"`); the gate substitutes the
+    source and then the twin. Cover every check the oracle inventory named:
+    characterization tests (run as `python3 -m pytest <file>::<test> -q` or the
+    project's runner), corpus differential inputs (drive `$UNDER_TEST_RUN`
+    with the input on stdin and compare what a user could observe — exit
+    status, machine-readable output — never literal message text), tier
+    commands, and the boundary probes. At minimum one row per
+    characterization test file plus the differential corpus as a whole.
+
+    **Step 2 — the twin.** Clear stale markers first:
+    ```bash
+    rm -f {{ workspace }}/03t-twin-clear.txt
+    ```
+    {% if source_twin_command == "default" %}
+    Run the shipped helper (sound for plain Python source trees):
+    ```bash
+    cd {{ project_root }} && rm -rf .twin && python3 {{ score_dir }}/assets/source_twin.py       prepare --src {{ source_dir }} --dst .twin
+    ```
+    Then WRITE `{{ workspace }}/03t-twin-run.txt` with exactly one line: the
+    command that runs the twin, mirroring `{{ source_run_command }}` against
+    the copied tree (e.g. source `python -m mytool` → twin
+    `PYTHONPATH=.twin python -m mytool`). The validation reads that file's
+    last line; an empty or stale file fails the gate. If the tree is not
+    plain Python (compiled, generated, symlinked, vendored), do NOT force the
+    helper: write the project's own twin command, or declare no twin.
+    {% elif source_twin_command %}
+    Run the project's twin command and capture its LAST stdout line as the
+    twin run command:
+    ```bash
+    cd {{ project_root }} && bash -c {{ source_twin_command | tojson }} | tee {{ workspace }}/03t-twin-run.txt
+    ```
+    Its output before the last line is diagnostics; the last line is the
+    contract. A custom command that fails, or whose last line does not run a
+    behaviourally identical build, fails this gate — do not paper over it.
+    {% else %}
+    The project declares NO TWIN IS POSSIBLE (`source_twin_command` is
+    empty). Do not invent one. Write `{{ workspace }}/03t-twin-gate.md` with
+    `**Twin gate:** DECLARED-NO-TWIN` on its own line and the reason the
+    project gives; the validation records the weakness. This is a named
+    weakness the final review reports, never a pass.
+    {% endif %}
+
+    **Step 3 — run the gate** (from `{{ project_root }}`; `$SRC` is the
+    command that runs the source, `$TWIN` the twin):
+    ```bash
+    cd {{ project_root }} && python3 {{ score_dir }}/assets/source_twin.py gate       --checks {{ workspace }}/04b-checks.tsv       --source-cmd "$SRC" --twin-run "$TWIN"       --corpus {{ workspace }}/04-differential/inputs       --marker {{ workspace }}/03t-twin-clear.txt       | tee {{ workspace }}/03t-twin-gate-output.txt
+    ```
+    `PORTABLE` checks pass on both builds. Each `TEXT-BOUND` check — it passes
+    on the source and fails on the twin — judges text: **remediate it now**,
+    in the source's own test files, by rewriting the assertion to observe an
+    outcome a user could observe (exit status, parsed numeric or structured
+    output, a state change), and commit the change on the rewrite branch
+    `test(<check>): observe outcome, not text`. If a check genuinely cannot
+    observe anything but the source's internal text (a diagnostic contract),
+    tag it in `{{ workspace }}/04b-dispositions.tsv`:
+    `check_id<TAB>source-internal<TAB><reason>` — the reason must say what
+    source-internal contract it pins. A `target-form` disposition names the
+    per-target form the check takes in the rewrite. `BROKEN` checks fail on
+    the source itself: fix them there first. `TWIN-INVALID` means the twin
+    changed behaviour — fix or redeclare the twin command, never the corpus.
+
+    {% if loops.twin_pass < 3 and false %}{% endif %}
+    **Step 4 — record.** Write `{{ workspace }}/03t-twin-gate.md`:
+    `**Twin gate:** CLEAR` (marker written by the validation) or
+    `**Twin gate:** REMEDIATE` with each listed TEXT-BOUND check and what you
+    did; the counts come verbatim from
+    `{{ workspace }}/03t-twin-gate-record.yaml`. The final review reports
+    these counts on its face: runs as is (PORTABLE) / target-specific form /
+    source-internal, and the weakness record when no twin was possible.
+
+    {{ write_to("03t-twin-gate.md") }}
+
+    {% elif stage == 6 %}
     # Decomposition — units bound to tests and to structure
 
     Read 01-reconnaissance.md and 04-oracle.md.
@@ -524,7 +652,7 @@ prompt:
     counts as no status at all. A unit an earlier iteration finished reads
     DONE; everything else starts PENDING.
 
-    {% elif stage == 6 %}
+    {% elif stage == 7 %}
     # Gate
 
     Read 05-rewrite-plan.md. Write `{{ workspace }}/06-gate-status.yaml`:
@@ -536,7 +664,7 @@ prompt:
     ```
     `units_pending` counts the plan's rows whose status is not DONE.
 
-    {% elif stage == 7 %}
+    {% elif stage == 8 %}
     # Unit Loop — round {{ loops.behaviour_round }}, pass {{ loops.unit_pass }}
 
     Take the NEXT unit in `{{ workspace }}/05-rewrite-plan.md` whose status is
@@ -593,7 +721,7 @@ prompt:
     with `### Red run`, `### Green run` (command tails), the commit, and
     `### Status: DONE | PARTIAL | BLOCKED (<blocker>)`.
 
-    {% elif stage == 8 %}
+    {% elif stage == 9 %}
     {% set tier = oracle_tiers[instance - 1] %}
     # Oracle — {{ tier }} tier (round {{ loops.behaviour_round }})
 
@@ -646,7 +774,7 @@ prompt:
     - every failure with the test or input, the message, and the unit in
       05-rewrite-plan.md it implicates
 
-    {% elif stage == 9 %}
+    {% elif stage == 10 %}
     # Behaviour Gate — round {{ loops.behaviour_round }}
 
     Read the four `{{ workspace }}/08-oracle-*.md` reports and measure the
@@ -694,7 +822,7 @@ prompt:
     Include `**Verdict:** GREEN` or `**Verdict:** RED`, the per-tier table,
     target coverage, and the units reopened or blocked.
 
-    {% elif stage == 10 %}
+    {% elif stage == 11 %}
     # Refinement Baseline
 
     Behaviour is green. Before any refinement, record where the code stands:
@@ -706,7 +834,7 @@ prompt:
     {{ write_to("10-refine-baseline.md") }}
     Start the file with `baseline_commit: <full sha>` on its own line.
 
-    {% elif stage == 11 %}
+    {% elif stage == 12 %}
     {% set lens = critic_lenses[instance - 1] %}
     # Critique — {{ lens }} (refine pass {{ loops.refine_pass }})
 
@@ -750,7 +878,7 @@ prompt:
     Write `{{ workspace }}/11-critique-{{ instance }}.md` starting with
     `**Lens:** {{ lens }}`.
 
-    {% elif stage == 12 %}
+    {% elif stage == 13 %}
     # Refine — pass {{ loops.refine_pass }}
 
     Read the three `{{ workspace }}/11-critique-*.md` files. Merge them and
@@ -782,13 +910,21 @@ prompt:
     `## Pass {{ loops.refine_pass }}`, with a table of finding, lens,
     `Kept <sha>` / `Reverted (<failing tier>)` / `Dropped (<reason>)`.
 
-    {% elif stage == 13 %}
+    {% elif stage == 14 %}
     # Final Review
 
     Read every ledger in `{{ workspace }}`.
 
     **Hard gates** (any one failing means CONTINUE):
     - `09-behaviour-green.txt` exists, or 06-gate-status.yaml says CONVERGED
+    - the twin gate is accounted for: `03t-twin-clear.txt` exists, or
+      `03t-twin-weakness.yaml` records that no twin is possible (a COMPLETE
+      over neither is refused by the validation); under **Oracle portability**
+      report the counts from `03t-twin-gate-record.yaml` verbatim on the face
+      of this review — checks total, runs as is (PORTABLE), target-specific
+      form, source-internal, listed-unremediated, broken — and the named
+      weakness when no twin was possible. An unremediated text-bound count
+      above zero caps behavioural equivalence at 50 and is called out.
     - target coverage ≥ {{ coverage_floor }}%
     - every specification rule met (11-critique-2.md)
     - no unit PENDING or PARTIAL; BLOCKED only when the host cannot supply
@@ -926,7 +1062,45 @@ validations:
     stage: 2
     description: "Every test tier is classified"
 
-  # ── 5 Decomposition ─────────────────────────────────────────────────────
+  # ── 5 Twin gate: the deterministic gate is the validation itself ─────────
+  # Refuses "did not run": with "default"/custom twin the gate command must
+  # exist and pass (marker written by the asset, never by the agent); with an
+  # empty twin command the weakness record must exist instead. Stale markers
+  # are cleared by the stage-5 prompt BEFORE the gate runs, and this
+  # validation clears nothing itself: it only judges.
+  - type: command_succeeds
+    command: |
+      W="{workspace}"; S="{score_dir}"; P="{project_root}"
+      if [ "{source_twin_command}" = "" ]; then
+        test -f "$W/03t-twin-weakness.yaml" && grep -q "weakness: no-twin-possible" "$W/03t-twin-weakness.yaml"           && ! test -f "$W/03t-twin-clear.txt"
+        exit $?
+      fi
+      test -f "$W/04b-checks.tsv" || { echo "04b-checks.tsv missing — the gate did not run"; exit 1; }
+      if [ "{source_twin_command}" = "default" ]; then
+        TWIN_RUN=$(tail -1 "$W/03t-twin-run.txt")
+        test -n "$TWIN_RUN" || { echo "twin run command was never captured"; exit 1; }
+      else
+        TWIN_RUN=$(tail -1 "$W/03t-twin-run.txt")
+        test -n "$TWIN_RUN" || { echo "custom twin command printed no run line"; exit 1; }
+      fi
+      cd "$P" && python3 "$S/assets/source_twin.py" gate \
+        --checks "$W/04b-checks.tsv" \
+        --source-cmd {source_run_command} \
+        --twin-run "$TWIN_RUN" \
+        --corpus "$W/04-differential/inputs" \
+        --marker "$W/03t-twin-clear.txt"
+    condition: "stage == 5"
+    timeout_seconds: 900
+    description: "The twin gate really ran: every check is PORTABLE or dispositioned, or the job fails; an empty twin command must leave the recorded weakness"
+  - type: command_succeeds
+    command: |
+      W="{workspace}"
+      test -f "$W/03t-twin-gate.md" && grep -qE "^\*\*Twin gate:\*\* (CLEAR|REMEDIATE|DECLARED-NO-TWIN)" "$W/03t-twin-gate.md"
+    condition: "stage == 5"
+    timeout_seconds: 30
+    description: "The twin-gate report carries a verdict"
+
+  # ── 6 Decomposition ─────────────────────────────────────────────────────
   - type: command_succeeds
     command: |
       python3 - "{workspace}/05-rewrite-plan.md" <<'PY'
@@ -940,7 +1114,7 @@ validations:
       assert not bad, "status cell must be one bare word (PENDING/PARTIAL/BLOCKED/DONE), got: " + bad[0][-60:]
       assert any(re.search(r"\|\s*PENDING\s*\|\s*$", l) for l in rows), "no PENDING unit rows"
       PY
-    condition: "stage == 5"
+    condition: "stage == 6"
     timeout_seconds: 30
     description: "Every unit names its interface, mirror and acceptance command"
 
@@ -956,7 +1130,7 @@ validations:
       assert g["units_pending"] == pending, f"gate says {g['units_pending']}, plan has {pending}"
       assert (g["status"] == "CONVERGED") == (pending == 0), "status disagrees with the pending count"
       PY
-    condition: "stage == 6"
+    condition: "stage == 7"
     timeout_seconds: 30
     description: "Gate decision agrees with the plan's pending units"
 
@@ -964,24 +1138,24 @@ validations:
   - type: content_regex
     path: "{workspace}/07-migration-log.md"
     pattern: "### Red run[\\s\\S]*### Status: (DONE|PARTIAL|BLOCKED)"
-    condition: "stage == 7"
+    condition: "stage == 8"
     stage: 1
     description: "Each pass ran its tests red before writing code and recorded a status"
   - type: command_succeeds
     command: 'if grep -qE "### Status: DONE" "{workspace}/07-migration-log.md"; then cd {project_root} && git log --oneline {rewrite_branch} 2>/dev/null | grep -qE "^[0-9a-f]+ rewrite\("; fi'
-    condition: "stage == 7"
+    condition: "stage == 8"
     stage: 2
     description: "A DONE unit is a rewrite(<unit>) commit on the rewrite branch"
 
   # ── 8 Oracle: each voice's verdict matches its tier's real exit ─────────
   - type: command_succeeds
     command: 'if grep -qE "\*\*Results:\*\*\s*PASS" "{workspace}/08-oracle-1.md"; then cd {project_root} && bash -c {test_command}; else cd {project_root} && ! bash -c {test_command}; fi'
-    condition: "stage == 8 and instance == 1"
+    condition: "stage == 9 and instance == 1"
     timeout_seconds: 1800
     description: "Unit verdict matches the unit command's exit"
   - type: command_succeeds
     command: 'if grep -qE "\*\*Results:\*\*\s*PASS" "{workspace}/08-oracle-2.md"; then cd {project_root} && bash -c {integration_test_command}; else cd {project_root} && ! bash -c {integration_test_command}; fi'
-    condition: "stage == 8 and instance == 2"
+    condition: "stage == 9 and instance == 2"
     timeout_seconds: 1800
     description: "Integration verdict matches the integration command's exit"
   - type: command_succeeds
@@ -990,7 +1164,7 @@ validations:
       if [ -z {functional_test_command} ]; then grep -qE "\*\*Results:\*\*\s*SKIPPED" "$f"
       elif grep -qE "\*\*Results:\*\*\s*PASS" "$f"; then cd {project_root} && bash -c {functional_test_command}
       else cd {project_root} && ! bash -c {functional_test_command}; fi
-    condition: "stage == 8 and instance == 3"
+    condition: "stage == 9 and instance == 3"
     timeout_seconds: 1800
     description: "Functional verdict matches the functional command (SKIPPED only when none is set)"
   - type: command_succeeds
@@ -999,7 +1173,7 @@ validations:
       python3 {score_dir}/assets/differential_compare.py --inputs {workspace}/04-differential/inputs --waivers {workspace}/04-differential/intended-differences.txt --source {source_run_command} --target {target_run_command} > /dev/null
       rc=$?
       if grep -qE "\*\*Results:\*\*\s*PASS" "{workspace}/08-oracle-4.md"; then [ "$rc" -eq 0 ]; else [ "$rc" -ne 0 ]; fi
-    condition: "stage == 8 and instance == 4"
+    condition: "stage == 9 and instance == 4"
     timeout_seconds: 1800
     description: "Differential verdict matches a real source/target comparison of the corpus"
 
@@ -1021,14 +1195,14 @@ validations:
       else
         ! test -f "{workspace}/09-behaviour-green.txt"
       fi
-    condition: "stage == 9"
+    condition: "stage == 10"
     timeout_seconds: 1800
     description: "GREEN means every tier passed, target coverage meets the floor and no plan row is PENDING or PARTIAL; RED leaves no marker"
 
   # ── 10 Refinement baseline ──────────────────────────────────────────────
   - type: command_succeeds
     command: 'sha=$(sed -n "s/^baseline_commit: *\([0-9a-f]\{40\}\).*/\1/p" "{workspace}/10-refine-baseline.md" | head -1) && test -n "$sha" && cd {project_root} && test "$(git cat-file -t "$sha")" = commit'
-    condition: "stage == 10"
+    condition: "stage == 11"
     description: "Baseline names a real commit"
 
   # ── 11 Critique: findings point at real code ────────────────────────────
@@ -1061,7 +1235,7 @@ validations:
               p = os.path.join(root, cands[0])
           assert int(line) <= sum(1 for _ in open(p, errors="replace")), f"{path}:{line} is past the end"
       PY
-    condition: "stage == 11"
+    condition: "stage == 12"
     timeout_seconds: 60
     description: "Every finding names a path:line that exists (or the critic wrote NO FINDINGS)"
 
@@ -1069,12 +1243,12 @@ validations:
   - type: content_regex
     path: "{workspace}/12-refine-log.md"
     pattern: "## Pass \\d+"
-    condition: "stage == 12"
+    condition: "stage == 13"
     stage: 1
     description: "The pass is logged"
   - type: command_succeeds
     command: 'cd {project_root} && git checkout -q {rewrite_branch} && bash -c {test_command} && bash -c {integration_test_command}'
-    condition: "stage == 12"
+    condition: "stage == 13"
     stage: 2
     timeout_seconds: 1800
     description: "The rewrite branch is green on unit and integration after refinement"
@@ -1086,10 +1260,12 @@ validations:
       grep -qE "^\s*\**(CONTINUE|COMPLETE)\**\s*$" "$f" || exit 1
       if grep -qE "^\s*\**COMPLETE\**\s*$" "$f"; then
         test -f "{workspace}/.rewrite-complete" \
-        && { test -f "{workspace}/09-behaviour-green.txt" || grep -q "status: CONVERGED" "{workspace}/06-gate-status.yaml"; }
+        && { test -f "{workspace}/09-behaviour-green.txt" || grep -q "status: CONVERGED" "{workspace}/06-gate-status.yaml"; } \
+        && { test -f "{workspace}/03t-twin-clear.txt" || test -f "{workspace}/03t-twin-weakness.yaml"; } \
+        && grep -q "Oracle portability" "$f"
       else
         ! test -f "{workspace}/.rewrite-complete"
       fi
-    condition: "stage == 13"
+    condition: "stage == 14"
     timeout_seconds: 30
     description: "COMPLETE requires green behaviour (or convergence) and writes the marker; CONTINUE does not"
