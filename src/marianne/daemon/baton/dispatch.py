@@ -148,7 +148,15 @@ def _entry_model(entry_config: dict[str, Any]) -> str | None:
 
 
 def _configured_chain(sheet: SheetExecutionState) -> list[tuple[str, dict[str, Any]]]:
-    """Pair each route with its config, including older states without configs."""
+    """The sheet's chain in AUTHORED order, each route paired with its config.
+
+    The persisted authored chain is the one source of truth, so a second move
+    still promotes one authored entry and leaves the rest in the order the
+    author wrote them. A state without one (older checkpoints, hand-built
+    states) reads its live layout, including a missing config.
+    """
+    if sheet.authored_chain:
+        return [(entry.name, dict(entry.config)) for entry in sheet.authored_chain]
     primary_name = sheet.instrument_name or ""
     primary_config: dict[str, Any] = (
         dict(sheet.primary_config) if sheet.primary_config is not None
@@ -170,11 +178,16 @@ def _reorder_chain(
     *,
     reason: str,
 ) -> None:
-    """Promote one entry while preserving every config and later advance."""
+    """Promote one authored entry; the rest follow in authored order.
+
+    Route, model and config move together, and the move is recorded through the
+    bounded history helper.
+    """
+    import datetime as _dt
+
     primary_name = sheet.instrument_name or ""
     best_inst, best_config = chain[chosen_index]
     best_model = _entry_model(best_config)
-    # Re-order: chosen entry first, then the rest in authored order.
     reordered = [chain[chosen_index]] + [c for i, c in enumerate(chain) if i != chosen_index]
     sheet.instrument_name = best_inst
     sheet.model = best_model
@@ -182,9 +195,7 @@ def _reorder_chain(
     sheet.primary_config = best_config
     sheet.fallback_chain = [inst for inst, _ in reordered[1:]]
     sheet.fallback_configs = [cfg for _, cfg in reordered[1:]]
-    import datetime as _dt
-
-    sheet.instrument_fallback_history.append({
+    sheet.add_fallback_to_history({
         "from": primary_name,
         "to": best_inst,
         "reason": reason,
@@ -201,6 +212,26 @@ def _reorder_chain(
     )
 
 
+def _running_index(sheet: SheetExecutionState, chain: list[tuple[str, dict[str, Any]]]) -> int:
+    """Position, in the authored chain, of the route the sheet currently stands on."""
+    running = (sheet.instrument_name or "", sheet.model)
+    for index, (name, entry_config) in enumerate(chain):
+        if (name, _entry_model(entry_config)) == running:
+            return index
+    return 0
+
+
+def _is_fresh(sheet: SheetExecutionState) -> bool:
+    """A sheet may still be moved before its first attempt of the current epoch.
+
+    A reopened loop member is fresh again: its authored route comes back with
+    the reopen, and history from an earlier epoch does not pin it to the route
+    it happened to run on then. A sheet that already ran in this epoch, or sits
+    beyond position 0, keeps its route.
+    """
+    return sheet.current_instrument_index == 0 and not sheet.attempted_in_epoch()
+
+
 def _capacity_fallback(
     baton: BatonCore,
     sheet: SheetExecutionState,
@@ -208,10 +239,13 @@ def _capacity_fallback(
     model_running: dict[str, int],
 ) -> bool:
     """Choose the first healthy authored fallback with an available slot."""
-    if sheet.current_instrument_index != 0 or sheet.attempt_history or not sheet.fallback_chain:
+    if not _is_fresh(sheet) or not sheet.fallback_chain:
         return False
     chain = _configured_chain(sheet)
-    for index, (instrument, entry_config) in enumerate(chain[1:], start=1):
+    running_index = _running_index(sheet, chain)
+    for index, (instrument, entry_config) in enumerate(chain):
+        if index == running_index:
+            continue
         if (
             instrument not in baton._instruments
             or instrument in config.rate_limited_instruments
@@ -246,9 +280,10 @@ def _balance_chain(
     entry that runs is always the entry whose config is read.
     """
     chain = _configured_chain(sheet)
+    running_index = _running_index(sheet, chain)
     usable = [
         (i, inst, cfg) for i, (inst, cfg) in enumerate(chain)
-        if i == 0 or (
+        if i == running_index or (
             inst not in config.rate_limited_instruments
             and inst not in config.open_circuit_breakers
         )
@@ -257,7 +292,7 @@ def _balance_chain(
         usable,
         key=lambda t: (_load_ratio(t[1], _entry_model(t[2]), config, model_running), t[0]),
     )
-    if best_i == 0:
+    if best_i == running_index:
         return
     _reorder_chain(sheet, chain, best_i, reason="balance")
 
@@ -404,12 +439,7 @@ async def dispatch_ready(
             # still on its primary with no attempt yet is rebalanced, so a
             # sheet that already ran (or fell back) keeps its route; the
             # choice is recorded in the fallback history as "balance".
-            if (
-                sheet.balance_chain
-                and sheet.current_instrument_index == 0
-                and not sheet.attempt_history
-                and sheet.fallback_chain
-            ):
+            if sheet.balance_chain and _is_fresh(sheet) and sheet.fallback_chain:
                 _balance_chain(sheet, config, model_running)
 
             # Check per-model concurrency (falls back to per-instrument)

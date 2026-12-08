@@ -48,7 +48,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from marianne.core.checkpoint import InstrumentIdentity
+from marianne.core.checkpoint import AuthoredEntry
 from marianne.core.config.a2a import AgentCard
 from marianne.core.config.classes import InstrumentResolution
 from marianne.core.config.execution import (
@@ -366,6 +366,32 @@ def skipped_to_observer_event(event: SheetSkipped) -> ObserverEvent:
 # =============================================================================
 # Sheet conversion utilities
 # =============================================================================
+
+
+def _authored_entries(sheet: Any) -> list[AuthoredEntry]:
+    """The sheet entity's chain as the score authored it: primary first, then the fallbacks."""
+    head_config = dict(sheet.instrument_config)
+    raw = head_config.get("model")
+    entries = [
+        AuthoredEntry(
+            name=sheet.instrument_name,
+            model=str(raw) if raw is not None else None,
+            config=head_config,
+        )
+    ]
+    for name, fallback_config in zip(
+        sheet.instrument_fallbacks, sheet.instrument_fallback_configs, strict=False
+    ):
+        entry_config = dict(fallback_config)
+        raw_fallback = entry_config.get("model")
+        entries.append(
+            AuthoredEntry(
+                name=name,
+                model=str(raw_fallback) if raw_fallback is not None else None,
+                config=entry_config,
+            )
+        )
+    return entries
 
 
 def sheets_to_execution_states(
@@ -1060,18 +1086,12 @@ class BatonAdapter:
             # Scheduling enrichment still applies to every live sheet.
             for sheet in sheets:
                 s = live_sheets.get(sheet.num)
-                if s is not None and s.status not in _KEEP_IDENTITY:
-                    s.instrument_name = sheet.instrument_name
-                    raw_m = sheet.instrument_config.get("model")
-                    s.model = str(raw_m) if raw_m is not None else None
-                    s.instrument_model = s.model
-                    s.remember_primary_identity()
                 if s is not None:
+                    s.adopt_authored_chain(
+                        _authored_entries(sheet), finished=s.status in _KEEP_IDENTITY
+                    )
                     s.max_retries = max_retries
                     s.max_completion = max_completion
-                    s.fallback_chain = list(sheet.instrument_fallbacks)
-                    s.fallback_configs = [dict(c) for c in sheet.instrument_fallback_configs]
-                    s.primary_config = dict(sheet.instrument_config)
                     s.sheet_timeout_seconds = sheet.timeout_seconds
             states = live_sheets
         else:
@@ -1987,19 +2007,11 @@ class BatonAdapter:
                     if isinstance(sheet.instrument_resolution, InstrumentResolution)
                     else None
                 )
-            raw_model = sheet.instrument_config.get("model")
-            primary_model = str(raw_model) if raw_model is not None else None
-            if baton_status not in _KEEP_IDENTITY:
-                state.model = primary_model
-                state.instrument_model = primary_model
-            state.primary_identity = InstrumentIdentity(
-                name=sheet.instrument_name, model=primary_model
+            state.adopt_authored_chain(
+                _authored_entries(sheet), finished=baton_status in _KEEP_IDENTITY
             )
             state.max_retries = max_retries
             state.max_completion = max_completion
-            state.fallback_chain = list(sheet.instrument_fallbacks)
-            state.fallback_configs = [dict(c) for c in sheet.instrument_fallback_configs]
-            state.primary_config = dict(sheet.instrument_config)
             state.sheet_timeout_seconds = sheet.timeout_seconds
             state.status = baton_status
             state.normal_attempts = normal_attempts

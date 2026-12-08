@@ -402,9 +402,11 @@ async def test_real_adapter_effort_and_tools_after_flow_reset(
     from tests.test_sheet_effort_535 import _dispatch_setup
     from tests.test_sheet_tools_534 import _tprofile
 
-    adapter, sheet_entity, state = _dispatch_setup(tmp_path, dict(PRIMARY))
+    real_primary = {"model": "model-a", "effort": "low", "tools": ["Read"]}
+    real_first = {"model": "model-b", "effort": "high", "tools": ["Read", "Write"]}
+    adapter, sheet_entity, state = _dispatch_setup(tmp_path, dict(real_primary))
     state.fallback_chain = ["first"]
-    state.fallback_configs = [dict(FIRST)]
+    state.fallback_configs = [dict(real_first)]
     state.remember_primary_identity()
     state.balance_chain = modifier == "balance"
     for name in ("claude-code", "first"):
