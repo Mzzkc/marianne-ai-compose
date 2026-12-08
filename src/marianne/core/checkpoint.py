@@ -1226,7 +1226,9 @@ class SheetState(BaseModel):
             if self.primary_config is not None
             else ({"model": self.model} if self.model else {})
         )
-        entries = [AuthoredEntry(name=self.instrument_name or "", model=self.model, config=head_config)]
+        entries = [
+            AuthoredEntry(name=self.instrument_name or "", model=self.model, config=head_config)
+        ]
         for idx, name in enumerate(self.fallback_chain):
             entry_config = (
                 dict(self.fallback_configs[idx]) if idx < len(self.fallback_configs) else {}
