@@ -205,14 +205,18 @@ class TestProfilerCollectorLifecycle:
 
 
 class TestAnomalyToLearningFlow:
-    """Inject anomaly, verify RESOURCE_ANOMALY pattern stored."""
+    """An anomaly flows down the EventBus and is NOT stored as a learning pattern.
+
+    #596 (IDIOM-LS1): this used to assert the opposite — that the analyzer
+    stored a RESOURCE_ANOMALY pattern. That put process telemetry into
+    Musicians' prompts. The event is still published on the bus (Test 3 below);
+    only the learning-store write is gone.
+    """
 
     @pytest.mark.asyncio
     async def test_anomaly_to_learning_flow(self) -> None:
-        """When AnomalyDetector finds an anomaly, it flows through EventBus
-        to SemanticAnalyzer which stores a RESOURCE_ANOMALY pattern."""
+        """A published monitor.anomaly reaches the bus but the analyzer stores nothing."""
         from marianne.daemon.semantic_analyzer import SemanticAnalyzer
-        from marianne.learning.patterns import PatternType
 
         event_bus = EventBus(max_queue_size=100)
         await event_bus.start()
@@ -268,11 +272,8 @@ class TestAnomalyToLearningFlow:
         await analyzer.stop(event_bus)
         await event_bus.shutdown()
 
-        # Verify the pattern was stored
-        assert mock_store.record_pattern.call_count >= 1
-        call_kwargs = mock_store.record_pattern.call_args[1]
-        assert call_kwargs["pattern_type"] == PatternType.RESOURCE_ANOMALY.value
-        assert "memory_spike" in call_kwargs["pattern_name"]
+        # #596: the analyzer subscribed to sheet events only, so nothing was stored
+        mock_store.record_pattern.assert_not_called()
 
 
 # ===========================================================================

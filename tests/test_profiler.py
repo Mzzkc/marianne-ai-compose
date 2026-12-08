@@ -1156,10 +1156,23 @@ class TestCorrelationAnalyzer:
 
 
 class TestSemanticAnalyzerAnomalyEvents:
-    """Tests for the SemanticAnalyzer's monitor.anomaly event handling."""
+    """The SemanticAnalyzer does not turn monitor.anomaly into learning patterns.
 
-    def test_anomaly_event_stored_as_resource_anomaly(self) -> None:
-        """monitor.anomaly events are stored as RESOURCE_ANOMALY patterns."""
+    #596 (IDIOM-LS1): these contracts used to assert the opposite — that an
+    anomaly event was stored as a RESOURCE_ANOMALY pattern, and that start()
+    subscribed to it. Process telemetry was reaching Musicians' prompts. The
+    profiler event still exists on the bus; the analyzer no longer writes it.
+    """
+
+    def test_analyzer_has_no_anomaly_handler(self) -> None:
+        """The retired anomaly handler is gone, not merely disabled."""
+        from marianne.daemon.semantic_analyzer import SemanticAnalyzer
+
+        assert not hasattr(SemanticAnalyzer, "_on_anomaly_event")
+        assert "_anomaly_sub_id" not in SemanticAnalyzer.__init__.__code__.co_varnames
+
+    def test_anomaly_event_writes_nothing_to_store(self) -> None:
+        """An analyzer built over a running hub never touches the store for an anomaly."""
         from marianne.daemon.semantic_analyzer import SemanticAnalyzer
 
         config = MagicMock()
@@ -1169,82 +1182,26 @@ class TestSemanticAnalyzerAnomalyEvents:
         config.backend = MagicMock()
         config.backend.timeout_seconds = 30
 
-        backend = MagicMock()
-        backend.name = "test"
-
         learning_hub = MagicMock()
         learning_hub.is_running = True
         mock_store = MagicMock()
         learning_hub.store = mock_store
 
-        analyzer = SemanticAnalyzer(
+        SemanticAnalyzer(
             config=config,
-            backend=backend,
+            backend=MagicMock(name="test"),
             learning_hub=learning_hub,
             live_states={},
         )
 
-        anomaly_event: ObserverEvent = {
-            "event": "monitor.anomaly",
-            "job_id": "test-job",
-            "sheet_num": 3,
-            "data": {
-                "anomaly_type": "memory_spike",
-                "severity": "high",
-                "description": "PID 1234 RSS grew 80%",
-                "pid": 1234,
-            },
-            "timestamp": time.time(),
-        }
-
-        analyzer._on_anomaly_event(anomaly_event)
-
-        mock_store.record_pattern.assert_called_once()
-        call_kwargs = mock_store.record_pattern.call_args[1]
-        assert call_kwargs["pattern_type"] == "resource_anomaly"
-        assert "memory_spike" in call_kwargs["pattern_name"]
-        assert any("anomaly_type:memory_spike" in t for t in call_kwargs["context_tags"])
-        assert any("severity:high" in t for t in call_kwargs["context_tags"])
-        assert any("job:test-job" in t for t in call_kwargs["context_tags"])
-
-    def test_anomaly_event_skipped_when_hub_not_running(self) -> None:
-        """Anomaly events are silently skipped if learning hub is down."""
-        from marianne.daemon.semantic_analyzer import SemanticAnalyzer
-
-        config = MagicMock()
-        config.enabled = True
-        config.max_concurrent_analyses = 3
-
-        learning_hub = MagicMock()
-        learning_hub.is_running = False
-
-        analyzer = SemanticAnalyzer(
-            config=config,
-            backend=MagicMock(),
-            learning_hub=learning_hub,
-            live_states={},
-        )
-
-        anomaly_event: ObserverEvent = {
-            "event": "monitor.anomaly",
-            "job_id": "test-job",
-            "sheet_num": 1,
-            "data": {
-                "anomaly_type": "zombie",
-                "severity": "high",
-                "description": "zombie detected",
-            },
-            "timestamp": time.time(),
-        }
-
-        # Should not raise
-        analyzer._on_anomaly_event(anomaly_event)
-        # Store should not have been called
-        learning_hub.store.record_pattern.assert_not_called()
+        # No analyzer method takes an anomaly event any more, so there is no
+        # entry point to call: the strongest assertion available is that the
+        # store is untouched by construction and start() adds no subscriber.
+        mock_store.record_pattern.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_anomaly_subscription_created(self) -> None:
-        """start() creates subscriptions for both sheet events and anomaly events."""
+    async def test_start_subscribes_to_sheet_events_only(self) -> None:
+        """start() creates one subscription, and it is not for anomalies."""
         from marianne.daemon.semantic_analyzer import SemanticAnalyzer
 
         config = MagicMock()
@@ -1253,8 +1210,7 @@ class TestSemanticAnalyzerAnomalyEvents:
         config.analyze_on = ["success", "failure"]
 
         event_bus = MagicMock()
-        sub_ids = iter(["sub-1", "sub-2"])
-        event_bus.subscribe = MagicMock(side_effect=lambda *a, **kw: next(sub_ids))
+        event_bus.subscribe = MagicMock(side_effect=lambda *a, **kw: "sub-1")
 
         analyzer = SemanticAnalyzer(
             config=config,
@@ -1265,10 +1221,13 @@ class TestSemanticAnalyzerAnomalyEvents:
 
         await analyzer.start(event_bus)
 
-        # Two subscriptions: one for sheet events, one for anomaly events
-        assert event_bus.subscribe.call_count == 2
+        # #596: one subscription — sheet events. Nothing subscribes to monitor.anomaly.
+        assert event_bus.subscribe.call_count == 1
         assert analyzer._sub_id == "sub-1"
-        assert analyzer._anomaly_sub_id == "sub-2"
+        assert not hasattr(analyzer, "_anomaly_sub_id")
+        (filters,) = [c.kwargs.get("event_filter") for c in event_bus.subscribe.call_args_list]
+        assert not filters({"event": "monitor.anomaly", "job_id": "j", "sheet_num": 1,
+                            "data": {}, "timestamp": 0.0})
 
 
 # ===========================================================================

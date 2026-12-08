@@ -101,8 +101,8 @@ class TestLifecycle:
 
         assert bus.subscriber_count == 0
         await analyzer.start(bus)
-        # Sheet events + anomaly events = 2 subscriptions
-        assert bus.subscriber_count == 2
+        # #596: sheet events only — monitor.anomaly is no longer subscribed
+        assert bus.subscriber_count == 1
 
         await analyzer.stop(bus)
         await bus.shutdown()
@@ -119,8 +119,8 @@ class TestLifecycle:
         await bus.start()
 
         await analyzer.start(bus)
-        # Sheet events + anomaly events = 2 subscriptions
-        assert bus.subscriber_count == 2
+        # #596: sheet events only — monitor.anomaly is no longer subscribed
+        assert bus.subscriber_count == 1
 
         await analyzer.stop(bus)
         assert bus.subscriber_count == 0

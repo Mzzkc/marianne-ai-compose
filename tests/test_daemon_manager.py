@@ -1591,7 +1591,7 @@ class TestSemanticAnalyzerIntegration:
             assert mgr._semantic_analyzer is not None
             assert mgr._semantic_analyzer._sub_id is None
             # Observer recorder still subscribes (1 subscriber), but analyzer does not
-            assert mgr._semantic_analyzer._anomaly_sub_id is None
+            # #596: monitor.anomaly is no longer subscribed, so there is no anomaly sub id
         finally:
             await mgr.shutdown(graceful=False)
 
