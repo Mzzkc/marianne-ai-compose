@@ -7,12 +7,13 @@ from typing import Any
 
 import pytest
 
+from marianne.core.checkpoint import CheckpointState, JobStatus, SheetState, SheetStatus
 from marianne.core.config.job import JobConfig
 from marianne.core.sheet import build_sheets
 from marianne.daemon.baton.adapter import _attempt_entry_config, sheets_to_execution_states
 from marianne.daemon.baton.core import BatonCore
 from marianne.daemon.baton.dispatch import DispatchConfig, DispatchResult, dispatch_ready
-from marianne.daemon.baton.state import SheetExecutionState
+from marianne.daemon.baton.state import BatonSheetStatus, SheetExecutionState
 
 PRIMARY = {"model": "model-a", "effort": "low", "tools": ["read"]}
 FIRST = {"model": "model-b", "effort": "high", "tools": ["read", "write"]}
@@ -56,6 +57,7 @@ async def test_full_primary_uses_first_free_fallback_with_capacity_history() -> 
     sheet = _sheet()
     baton, config = _setup(sheet)
     # First is busier than last, but authored order must win over least load.
+    assert config.active_executions is not None
     config.active_executions[("occupied", 2)] = ("first", "model-b")
     result, calls = await _dispatch(baton, config)
     assert result.dispatched_count == 1
@@ -69,6 +71,7 @@ async def test_all_fallbacks_full_waits_without_reordering() -> None:
     sheet = _sheet()
     baton, config = _setup(sheet)
     config.model_concurrency.update({"first:model-b": 1, "last:model-c": 1})
+    assert config.active_executions is not None
     config.active_executions.update({
         ("occupied", 2): ("first", "model-b"), ("occupied", 3): ("last", "model-c"),
     })
@@ -159,8 +162,8 @@ async def test_two_ready_sheets_share_one_free_fallback_slot() -> None:
     assert calls == [("ready", 1, "first", FIRST)]
     assert sheets[1].instrument_name == "primary"
     assert sheets[1].dispatch_blocked_reason == "model_concurrency"
-    instrument_state = baton.get_instrument_state("first")
-    assert instrument_state is not None and instrument_state.running_count == 1
+    assert sheets[0].status == BatonSheetStatus.DISPATCHED
+    assert sheets[1].status == BatonSheetStatus.PENDING
 
 
 @pytest.mark.parametrize("unavailable", ["rate_limited", "circuit_open", "unregistered"])
@@ -206,6 +209,7 @@ async def test_missing_model_cap_uses_instrument_limit() -> None:
     baton, config = _setup(sheet)
     del config.model_concurrency["first:model-b"]
     config.instrument_concurrency["first"] = 1
+    assert config.active_executions is not None
     config.active_executions[("occupied", 2)] = ("first", "model-b")
     result, calls = await _dispatch(baton, config)
     assert result.dispatched_count == 1
@@ -220,3 +224,37 @@ async def test_successful_capacity_dispatch_clears_previous_wait() -> None:
     assert result.dispatched_count == 1
     assert sheet.dispatch_blocked_reason is None
     assert sheet.dispatch_blocked_details == {}
+
+
+@pytest.mark.parametrize("view", ["detail", "compact", "waits"])
+def test_status_human_shows_model_capacity_wait(
+    monkeypatch: pytest.MonkeyPatch, view: str,
+) -> None:
+    """All human sheet views expose the model and its occupied capacity."""
+    import importlib
+    from io import StringIO
+
+    from rich.console import Console
+
+    status_module = importlib.import_module("marianne.cli.commands.status")
+    output = StringIO()
+    monkeypatch.setattr(status_module, "console", Console(file=output, width=160))
+    state = CheckpointState(
+        job_id="capacity-wait", job_name="Capacity Wait", total_sheets=1,
+        status=JobStatus.RUNNING,
+        sheets={1: SheetState(
+            sheet_num=1, status=SheetStatus.PENDING, instrument_name="primary",
+            dispatch_blocked_reason="model_concurrency",
+            dispatch_blocked_details={
+                "model_key": "primary:model-a", "model_count": 1, "model_limit": 1,
+            },
+        )},
+    )
+    render = {
+        "detail": status_module._output_status_rich,
+        "compact": status_module._render_sheet_summary,
+        "waits": status_module._render_dispatch_waits,
+    }[view]
+    render(state)
+    assert "primary:model-a" in output.getvalue()
+    assert "(1/1)" in output.getvalue()

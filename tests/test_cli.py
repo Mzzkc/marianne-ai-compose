@@ -519,39 +519,6 @@ class TestStatusCommand:
             "waiting for model capacity: claude-code:glm-5-Turbo (4/4)"
         )
 
-    @pytest.mark.parametrize("view", ["detail", "compact", "waits"])
-    def test_status_human_shows_model_capacity_wait(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, view: str,
-    ) -> None:
-        """All human sheet views expose the model and its occupied capacity."""
-        import importlib
-        from io import StringIO
-
-        from rich.console import Console
-
-        status_module = importlib.import_module("marianne.cli.commands.status")
-        output = StringIO()
-        monkeypatch.setattr(status_module, "console", Console(file=output, width=160))
-        state = CheckpointState(
-            job_id="capacity-wait", job_name="Capacity Wait", total_sheets=1,
-            status=JobStatus.RUNNING,
-            sheets={1: SheetState(
-                sheet_num=1, status=SheetStatus.PENDING, instrument_name="primary",
-                dispatch_blocked_reason="model_concurrency",
-                dispatch_blocked_details={
-                    "model_key": "primary:model-a", "model_count": 1, "model_limit": 1,
-                },
-            )},
-        )
-        render = {
-            "detail": status_module._output_status_rich,
-            "compact": status_module._render_sheet_summary,
-            "waits": status_module._render_dispatch_waits,
-        }[view]
-        render(state)
-        assert "primary:model-a" in output.getvalue()
-        assert "(1/1)" in output.getvalue()
-
     def test_status_json_output_for_missing_job(self, tmp_path: Path) -> None:
         """Test status --json outputs JSON error for missing job."""
         workspace = tmp_path / "empty_ws2"

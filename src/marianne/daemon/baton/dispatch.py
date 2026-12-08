@@ -147,6 +147,89 @@ def _entry_model(entry_config: dict[str, Any]) -> str | None:
     return str(raw) if raw is not None else None
 
 
+def _configured_chain(sheet: SheetExecutionState) -> list[tuple[str, dict[str, Any]]]:
+    """Pair each route with its config, including older states without configs."""
+    primary_name = sheet.instrument_name or ""
+    primary_config: dict[str, Any] = (
+        dict(sheet.primary_config) if sheet.primary_config is not None
+        else ({"model": sheet.model} if sheet.model else {})
+    )
+    chain: list[tuple[str, dict[str, Any]]] = [(primary_name, primary_config)]
+    for idx, name in enumerate(sheet.fallback_chain):
+        entry_config = (
+            dict(sheet.fallback_configs[idx]) if idx < len(sheet.fallback_configs) else {}
+        )
+        chain.append((name, entry_config))
+    return chain
+
+
+def _reorder_chain(
+    sheet: SheetExecutionState,
+    chain: list[tuple[str, dict[str, Any]]],
+    chosen_index: int,
+    *,
+    reason: str,
+) -> None:
+    """Promote one entry while preserving every config and later advance."""
+    primary_name = sheet.instrument_name or ""
+    best_inst, best_config = chain[chosen_index]
+    best_model = _entry_model(best_config)
+    # Re-order: chosen entry first, then the rest in authored order.
+    reordered = [chain[chosen_index]] + [c for i, c in enumerate(chain) if i != chosen_index]
+    sheet.instrument_name = best_inst
+    sheet.model = best_model
+    sheet.instrument_model = best_model
+    sheet.primary_config = best_config
+    sheet.fallback_chain = [inst for inst, _ in reordered[1:]]
+    sheet.fallback_configs = [cfg for _, cfg in reordered[1:]]
+    import datetime as _dt
+
+    sheet.instrument_fallback_history.append({
+        "from": primary_name,
+        "to": best_inst,
+        "reason": reason,
+        "timestamp": _dt.datetime.now(tz=_dt.UTC).isoformat(),
+    })
+    _logger.info(
+        f"dispatch.{reason}",
+        extra={
+            "sheet_num": sheet.sheet_num,
+            "from": primary_name,
+            "to": best_inst,
+            "model": best_model,
+        },
+    )
+
+
+def _capacity_fallback(
+    baton: BatonCore,
+    sheet: SheetExecutionState,
+    config: DispatchConfig,
+    model_running: dict[str, int],
+) -> bool:
+    """Choose the first healthy authored fallback with an available slot."""
+    if sheet.current_instrument_index != 0 or sheet.attempt_history or not sheet.fallback_chain:
+        return False
+    chain = _configured_chain(sheet)
+    for index, (instrument, entry_config) in enumerate(chain[1:], start=1):
+        if (
+            instrument not in baton._instruments
+            or instrument in config.rate_limited_instruments
+            or instrument in config.open_circuit_breakers
+        ):
+            continue
+        model = _entry_model(entry_config)
+        key = f"{instrument}:{model}" if model else instrument
+        limit = config.model_concurrency.get(key)
+        if limit is None:
+            limit = config.instrument_concurrency.get(instrument)
+        if limit is not None and model_running.get(key, 0) >= limit:
+            continue
+        _reorder_chain(sheet, chain, index, reason="capacity")
+        return True
+    return False
+
+
 def _balance_chain(
     sheet: SheetExecutionState, config: DispatchConfig, model_running: dict[str, int],
 ) -> None:
@@ -162,17 +245,7 @@ def _balance_chain(
     the displaced primary's config becomes its fallback config, so the
     entry that runs is always the entry whose config is read.
     """
-    primary_name = sheet.instrument_name or ""
-    primary_config: dict[str, Any] = (
-        dict(sheet.primary_config) if sheet.primary_config is not None
-        else ({"model": sheet.model} if sheet.model else {})
-    )
-    chain: list[tuple[str, dict[str, Any]]] = [(primary_name, primary_config)]
-    for idx, name in enumerate(sheet.fallback_chain):
-        entry_config = (
-            dict(sheet.fallback_configs[idx]) if idx < len(sheet.fallback_configs) else {}
-        )
-        chain.append((name, entry_config))
+    chain = _configured_chain(sheet)
     usable = [
         (i, inst, cfg) for i, (inst, cfg) in enumerate(chain)
         if i == 0 or (
@@ -180,38 +253,13 @@ def _balance_chain(
             and inst not in config.open_circuit_breakers
         )
     ]
-    best_i, best_inst, best_config = min(
+    best_i, _, _ = min(
         usable,
         key=lambda t: (_load_ratio(t[1], _entry_model(t[2]), config, model_running), t[0]),
     )
     if best_i == 0:
         return
-    best_model = _entry_model(best_config)
-    # Re-order: chosen entry first, then the rest in authored order.
-    reordered = [chain[best_i]] + [c for i, c in enumerate(chain) if i != best_i]
-    sheet.instrument_name = best_inst
-    sheet.model = best_model
-    sheet.instrument_model = best_model
-    sheet.primary_config = best_config
-    sheet.fallback_chain = [inst for inst, _ in reordered[1:]]
-    sheet.fallback_configs = [cfg for _, cfg in reordered[1:]]
-    import datetime as _dt
-
-    sheet.instrument_fallback_history.append({
-        "from": primary_name,
-        "to": best_inst,
-        "reason": "balance",
-        "timestamp": _dt.datetime.now(tz=_dt.UTC).isoformat(),
-    })
-    _logger.info(
-        "dispatch.balance",
-        extra={
-            "sheet_num": sheet.sheet_num,
-            "from": primary_name,
-            "to": best_inst,
-            "model": best_model,
-        },
-    )
+    _reorder_chain(sheet, chain, best_i, reason="balance")
 
 
 def _record_dispatch_block(
@@ -371,6 +419,16 @@ async def dispatch_ready(
             if model_limit is None:
                 model_limit = config.instrument_concurrency.get(instrument)
             model_count = model_running.get(model_key, 0)
+            if model_limit is not None and model_count >= model_limit:
+                # Capacity is unavailability too (#607). A fresh sheet may use
+                # its first eligible fallback; route and config move together.
+                if _capacity_fallback(baton, sheet, config, model_running):
+                    instrument = sheet.instrument_name or ""
+                    model_key = f"{instrument}:{sheet.model}" if sheet.model else instrument
+                    model_limit = config.model_concurrency.get(model_key)
+                    if model_limit is None:
+                        model_limit = config.instrument_concurrency.get(instrument)
+                    model_count = model_running.get(model_key, 0)
             if model_limit is not None and model_count >= model_limit:
                 _logger.info(
                     "dispatch.skip.model_concurrency",

@@ -1462,6 +1462,23 @@ sheet:
     4: [aider]
 ```
 
+
+When a ready sheet's primary model is at its concurrency limit, a sheet that
+has not attempted and is still on its primary starts on the first authored
+fallback that is registered, not rate-limited, not circuit-open, and under its
+own model limit (or instrument limit when no model limit is set). The fallback
+history records `capacity`. The chosen entry keeps its complete config, including
+model, effort and tools; the displaced primary remains in the fallback chain
+with its own config for later advances. Counts update as each sheet is assigned,
+so two ready sheets cannot take the same last slot in one dispatch pass.
+
+This applies without the opt-in `balance` modifier, which instead chooses the
+least-loaded entry. A sheet with attempt history, a sheet already at a fallback
+index, or one with an explicitly empty chain (`per_sheet_fallbacks: {2: []}`)
+keeps its route. If no eligible fallback has capacity, it waits. `mzt status`
+shows the blocked model and its running count/limit, also available in
+`status --json` as `dispatch_wait` and `dispatch_blocked_details`.
+
 Fallback chains resolve from most specific to least specific:
 1. `per_sheet_fallbacks[N]` — per-sheet override
 2. `movements.N.instrument_fallbacks` — per-movement
