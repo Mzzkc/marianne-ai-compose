@@ -389,7 +389,8 @@ prompt:
     # `coverage_floor` gates behaviour green, not completion.
     max_unproven_share: 0.05
     # Passes of the refine loop: the critics run at most this many times,
-    # the refiner one fewer (the last pass re-runs the critics only).
+    # the refiner one fewer (the last pass re-runs the critics only). At
+    # least 2: the currency gate refuses a smaller cap by reason.
     refine_passes: 4
     # The target specification. Every analysis stage reads it: a module it
     # drops is not a rewrite candidate; a capability it adds has no source

@@ -1220,6 +1220,10 @@ def dirty_paths(root, workspace):
 def mode_currency(args, say):
     ws, root = Path(args.workspace), Path(args.workspace if False else args.project_root)
     done, closed = ws / DONE_MARKER, ws / CLOSED_MARKER
+    if args.cap < 2:
+        say(f"REFUSED: refine_passes is {args.cap}; the last pass re-runs the critics only, so one pass leaves every critique judging the commit before the refiner's")
+        say("GATE: REFUSED")
+        return 1
     critiques = sorted(ws.glob("11-critique-*.md"))
     if not critiques:
         say("REFUSED: no 11-critique-*.md exists; the critics have judged nothing this pass")
@@ -1761,6 +1765,16 @@ def c_quote(base):
     s.ws_write("13-final-review.md", review_text(s.head, block, behavioural_of(block)))
     code, out = call("check", "--file", str(s.ws / "13-final-review.md"), "--stage", "16", "--workspace", str(s.ws), "--project-root", str(s.project), "--stamp", "--quote")
     assert code == 0 and out[-1] == "CHECK: PASS", out
+
+
+@control("bound: a cap of one pass is refused with its reason; no done or closed marker is written")
+def c_cap_one(base):
+    s = scenario(base)
+    (s.ws / DONE_MARKER).unlink()
+    (s.ws / CLOSED_MARKER).unlink(missing_ok=True)
+    code, out = call("currency", *s.gate_args(), "--pass", "1", "--cap", "1")
+    assert code == 1 and out[-1] == "GATE: REFUSED" and "refine_passes is 1" in joined(out), out
+    assert not (s.ws / DONE_MARKER).exists() and not (s.ws / CLOSED_MARKER).exists(), "a refused cap wrote a marker"
 
 
 @control("bound: the last pass after the refiner was closed passes with a current critique; one closing marker at most")
