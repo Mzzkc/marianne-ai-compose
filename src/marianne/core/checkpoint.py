@@ -296,6 +296,18 @@ class InstrumentIdentity(BaseModel):
     model: str | None = Field(description="Primary model; None uses the profile default.")
 
 
+class AuthoredEntry(BaseModel):
+    """One entry of a sheet's authored instrument chain, exactly as the score wrote it."""
+
+    name: str = Field(description="Profile name of this chain entry.")
+    model: str | None = Field(
+        default=None, description="Model this entry names; None uses the profile default."
+    )
+    config: dict[str, Any] = Field(
+        default_factory=dict, description="The entry's whole config (model, effort, tools, ...)."
+    )
+
+
 class FlowAttemptRecord(BaseModel):
     """Bounded evidence retained when a flow transition reopens a sheet."""
 
@@ -395,6 +407,13 @@ class SheetState(BaseModel):
     )
     primary_identity: InstrumentIdentity | None = Field(
         default=None, description="Configured primary instrument and model for flow resets."
+    )
+    authored_chain: list[AuthoredEntry] | None = Field(
+        default=None,
+        description="The sheet's instrument chain in authored order (primary first), "
+        "captured before anything moves. Every rewind restores the live route, model, "
+        "config and fallback order from it, and every dispatch-time move promotes one of "
+        "its entries. None (old checkpoints) restores the primary's identity only.",
     )
     dispatch_epoch: int = Field(
         default=0, ge=0, description="Generation bumped whenever flow reopens this sheet."
@@ -971,6 +990,8 @@ class SheetState(BaseModel):
         # every resume while the sheet kept counting (GH #492).
         self.attempt_history.append({
             "attempt": self.attempt_count or len(self.attempt_results),
+            # The dispatch epoch the attempt ran in; a flow reopen starts a new one.
+            "epoch": self.dispatch_epoch,
             "instrument": getattr(result, "instrument_name", None) or self.instrument_name,
             "model": self.instrument_model,
             # GH #546: the model that answered (the echo, when the backend gives
@@ -1192,19 +1213,110 @@ class SheetState(BaseModel):
         self.clear_dispatch_block()
 
     def remember_primary_identity(self) -> None:
-        """Capture the configured primary before any fallback changes the live identity."""
+        """Capture the authored chain and primary before any move changes the live layout."""
         self.primary_identity = InstrumentIdentity(
             name=self.instrument_name or "", model=self.model
         )
+        self.authored_chain = self._live_chain()
+
+    def _live_chain(self) -> list[AuthoredEntry]:
+        """The live layout as entries: position 0 first, then the fallbacks in order."""
+        head_config = (
+            dict(self.primary_config)
+            if self.primary_config is not None
+            else ({"model": self.model} if self.model else {})
+        )
+        entries = [AuthoredEntry(name=self.instrument_name or "", model=self.model, config=head_config)]
+        for idx, name in enumerate(self.fallback_chain):
+            entry_config = (
+                dict(self.fallback_configs[idx]) if idx < len(self.fallback_configs) else {}
+            )
+            raw = entry_config.get("model")
+            entries.append(
+                AuthoredEntry(
+                    name=name, model=str(raw) if raw is not None else None, config=entry_config
+                )
+            )
+        return entries
 
     def restore_primary_identity(self) -> None:
-        """Return to the primary, retaining old-checkpoint identity when unknown."""
+        """Return to the authored primary: route, model, config and fallback order together.
+
+        The authored chain is the one source of truth. A sheet whose capacity move
+        (or ``balance``) promoted another entry comes back exactly as authored, so
+        the entry that runs is always the entry whose config is read. A checkpoint
+        written before the chain existed restores the identity and lifts the
+        authored primary's own config out of the live fallback list.
+        """
+        if self.authored_chain:
+            head = self.authored_chain[0]
+            self.current_instrument_index = 0
+            self.instrument_name = head.name
+            self.model = head.model
+            self.instrument_model = head.model
+            self.primary_config = dict(head.config)
+            self.fallback_chain = [entry.name for entry in self.authored_chain[1:]]
+            self.fallback_configs = [dict(entry.config) for entry in self.authored_chain[1:]]
+            return
         if self.primary_identity is None:
             _logger.warning("flow.reset.primary_unknown", extra={"sheet_num": self.sheet_num})
             return
-        self.instrument_name = self.primary_identity.name
-        self.model = self.primary_identity.model
-        self.instrument_model = self.primary_identity.model
+        identity = self.primary_identity
+        # Old checkpoint: a reorder put the authored primary into the fallback list.
+        # Swap it back with the entry that was promoted over it.
+        for idx, name in enumerate(self.fallback_chain):
+            cfg = self.fallback_configs[idx] if idx < len(self.fallback_configs) else {}
+            if name == identity.name and cfg.get("model") == identity.model:
+                if self.instrument_name != identity.name or self.model != identity.model:
+                    promoted_name = self.instrument_name or ""
+                    promoted_config = (
+                        dict(self.primary_config)
+                        if self.primary_config is not None
+                        else ({"model": self.model} if self.model else {})
+                    )
+                    self.fallback_chain[idx] = promoted_name
+                    while len(self.fallback_configs) <= idx:
+                        self.fallback_configs.append({})
+                    self.fallback_configs[idx] = promoted_config
+                    self.primary_config = dict(cfg)
+                break
+        self.instrument_name = identity.name
+        self.model = identity.model
+        self.instrument_model = identity.model
+
+    def adopt_authored_chain(self, entries: list[AuthoredEntry], *, finished: bool) -> None:
+        """Take the score's authored chain (registration and recovery), one way for both.
+
+        A sheet that has not finished restarts on the authored primary. A finished
+        sheet keeps the entry it finished on, with THAT entry's config, so a
+        recovered record never pairs one entry's identity with another's config.
+        """
+        if not entries:
+            return
+        running = (self.instrument_name, self.model)
+        self.authored_chain = [entry.model_copy(deep=True) for entry in entries]
+        self.primary_identity = InstrumentIdentity(name=entries[0].name, model=entries[0].model)
+        if not finished:
+            self.restore_primary_identity()
+            return
+        head = self.authored_chain[0]
+        self.fallback_chain = [entry.name for entry in self.authored_chain[1:]]
+        self.fallback_configs = [dict(entry.config) for entry in self.authored_chain[1:]]
+        self.primary_config = dict(head.config)
+        if self.current_instrument_index == 0 and running != (head.name, head.model):
+            for entry in self.authored_chain:
+                if (entry.name, entry.model) == running:
+                    self.primary_config = dict(entry.config)
+                    break
+
+    def attempted_in_epoch(self) -> bool:
+        """Whether this sheet has already run in its current dispatch epoch.
+
+        A record without an epoch stamp (an older checkpoint) counts as current, so
+        a sheet with unstamped history keeps its route, as it always did.
+        """
+        epoch = self.dispatch_epoch
+        return any(record.get("epoch", epoch) == epoch for record in self.attempt_history)
 
     def reset_for_flow(self, cause: str, loop_indices: dict[str, int] | None = None) -> None:
         """Reopen a sheet while preserving money, duration, and bounded history."""
