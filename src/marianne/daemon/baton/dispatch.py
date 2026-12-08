@@ -36,7 +36,11 @@ from marianne.core.constants import SHEET_NUM_KEY
 from marianne.core.logging import get_logger
 from marianne.daemon.baton.core import BatonCore
 from marianne.daemon.baton.events import DispatchRetry, SheetDispatched
-from marianne.daemon.baton.state import BatonSheetStatus, SheetExecutionState
+from marianne.daemon.baton.state import (
+    _DISPATCHABLE_BATON_STATUSES,
+    BatonSheetStatus,
+    SheetExecutionState,
+)
 
 _logger = get_logger("daemon.baton.dispatch")
 
@@ -144,6 +148,11 @@ def _load_ratio(
     if cap is None or cap <= 0:
         cap = 4
     return running / cap
+
+
+def _route_key(instrument: str, model: str | None) -> str:
+    """The concurrency key of a route: ``instrument:model``, or the bare instrument."""
+    return f"{instrument}:{model}" if model else instrument
 
 
 def _entry_model(entry_config: dict[str, Any]) -> str | None:
@@ -273,11 +282,75 @@ def _is_fresh(sheet: SheetExecutionState) -> bool:
     return sheet.current_instrument_index == 0 and not sheet.attempted_in_epoch()
 
 
+class _PrimaryDemand:
+    """Which routes some ready sheet is waiting on as its OWN authored primary.
+
+    Borrowing is bounded (#607): a sheet may take a route that is not its
+    primary only while no other ready sheet has that route as its primary.
+    Without the bound, a fan-out takes every fallback route's free slots in one
+    pass and a later job whose primary a route is gets nothing until the
+    fan-out drains.
+
+    Built lazily, once per dispatch pass, and only when some sheet actually
+    needs a move, so a pass where nothing moves pays nothing. Membership is
+    re-read at query time: a sheet that has been seated no longer reserves.
+    Same-job sheets count too, so an early fan-out cannot starve its own later
+    sheet. A job already at its own concurrency ceiling reserves nothing: its
+    sheets could not use the slot.
+    """
+
+    def __init__(
+        self,
+        baton: BatonCore,
+        config: DispatchConfig,
+        job_running: dict[str, int],
+        occupied: dict[tuple[str, int], tuple[str, str | None]],
+    ) -> None:
+        self._baton = baton
+        self._config = config
+        self._job_running = job_running
+        self._occupied = occupied
+        self._by_route: dict[str, list[SheetExecutionState]] | None = None
+
+    def _build(self) -> dict[str, list[SheetExecutionState]]:
+        by_route: dict[str, list[SheetExecutionState]] = {}
+        for job_id, job in self._baton._jobs.items():
+            if job.paused:
+                continue
+            limit = self._config.job_max_concurrent.get(job_id)
+            if limit is not None and self._job_running.get(job_id, 0) >= limit:
+                continue
+            for waiting in self._baton.get_ready_sheets(job_id):
+                if (job_id, waiting.sheet_num) in self._occupied:
+                    continue  # a musician still holds it; it cannot use a slot
+                head_name, head_config = _configured_chain(waiting)[0]
+                by_route.setdefault(
+                    _route_key(head_name, _entry_model(head_config)), []
+                ).append(waiting)
+        return by_route
+
+    def reserved_against(
+        self, mover: SheetExecutionState, instrument: str, model: str | None,
+    ) -> bool:
+        """Whether another ready sheet has this route as its authored primary."""
+        if self._by_route is None:
+            self._by_route = self._build()
+        head_name, head_config = _configured_chain(mover)[0]
+        key = _route_key(instrument, model)
+        if key == _route_key(head_name, _entry_model(head_config)):
+            return False  # the mover's own primary is never someone else's to guard
+        return any(
+            other is not mover and other.status in _DISPATCHABLE_BATON_STATUSES
+            for other in self._by_route.get(key, ())
+        )
+
+
 def _capacity_fallback(
     baton: BatonCore,
     sheet: SheetExecutionState,
     config: DispatchConfig,
     model_running: dict[str, int],
+    demand: _PrimaryDemand,
 ) -> bool:
     """Choose the first healthy authored fallback with an available slot."""
     if not _is_fresh(sheet) or not sheet.fallback_chain:
@@ -291,6 +364,8 @@ def _capacity_fallback(
             continue
         if _route_full(instrument, _entry_model(entry_config), config, model_running):
             continue
+        if demand.reserved_against(sheet, instrument, _entry_model(entry_config)):
+            continue
         _reorder_chain(sheet, chain, index, reason="capacity")
         return True
     return False
@@ -301,6 +376,7 @@ def _balance_chain(
     sheet: SheetExecutionState,
     config: DispatchConfig,
     model_running: dict[str, int],
+    demand: _PrimaryDemand,
 ) -> None:
     """Rotate the sheet's chain so the least-loaded entry is its primary.
 
@@ -318,7 +394,10 @@ def _balance_chain(
     running_index = _running_index(sheet, chain)
     usable = [
         (i, inst, cfg) for i, (inst, cfg) in enumerate(chain)
-        if i == running_index or _route_available(baton, inst, config)
+        if i == running_index or (
+            _route_available(baton, inst, config)
+            and not demand.reserved_against(sheet, inst, _entry_model(cfg))
+        )
     ]
     best_i, _, _ = min(
         usable,
@@ -385,6 +464,7 @@ async def dispatch_ready(
     model_running = _count_occupied_per_model(occupied)
     job_running = _count_occupied_per_job(occupied)
     global_running = len(occupied)
+    demand = _PrimaryDemand(baton, config, job_running, occupied)
 
     for job_id in list(baton._jobs.keys()):
         job = baton._jobs.get(job_id)
@@ -472,7 +552,7 @@ async def dispatch_ready(
             # sheet that already ran (or fell back) keeps its route; the
             # choice is recorded in the fallback history as "balance".
             if sheet.balance_chain and _is_fresh(sheet) and sheet.fallback_chain:
-                _balance_chain(baton, sheet, config, model_running)
+                _balance_chain(baton, sheet, config, model_running, demand)
 
             # Check per-model concurrency (falls back to per-instrument)
             instrument = sheet.instrument_name or ""
@@ -484,7 +564,7 @@ async def dispatch_ready(
             if model_limit is not None and model_count >= model_limit:
                 # Capacity is unavailability too (#607). A fresh sheet may use
                 # its first eligible fallback; route and config move together.
-                if _capacity_fallback(baton, sheet, config, model_running):
+                if _capacity_fallback(baton, sheet, config, model_running, demand):
                     instrument = sheet.instrument_name or ""
                     model_key = f"{instrument}:{sheet.model}" if sheet.model else instrument
                     model_limit = config.model_concurrency.get(model_key)
