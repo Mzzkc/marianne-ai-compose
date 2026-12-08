@@ -533,13 +533,20 @@ def build_sheets(config: JobConfig, *, classes: ClassSnapshot | None = None) -> 
         # --- Instrument Fallbacks ---
         # Resolution: per_sheet > movement > score-level
         # Per-sheet replaces (does not merge) inherited chain.
+        # An explicit EMPTY list at sheet or movement scope is a pin: this sheet
+        # has no fallback at all, so neither the alias's own tail nor a class's
+        # tail is added back (#607). A score-level empty list is the default
+        # spelled out and pins nothing.
+        pinned_without_fallbacks = False
         if sheet_num in config.sheet.per_sheet_fallbacks:
             fallbacks = list(config.sheet.per_sheet_fallbacks[sheet_num])
+            pinned_without_fallbacks = not fallbacks
         elif (
             movement in config.movements
             and "instrument_fallbacks" in config.movements[movement].model_fields_set
         ):
             fallbacks = list(config.movements[movement].instrument_fallbacks)
+            pinned_without_fallbacks = not fallbacks
         else:
             fallbacks = list(config.instrument_fallbacks)
 
@@ -553,6 +560,9 @@ def build_sheets(config: JobConfig, *, classes: ClassSnapshot | None = None) -> 
         used_class = class_primary
         # The rest of a multi-entry alias chain comes first: it is the alias's
         # own fallback order, ahead of any score-level fallbacks (#473).
+        if pinned_without_fallbacks:
+            alias_tail = []
+            class_tail = []
         for alias_entry in alias_tail:
             resolved_fallbacks.append(alias_entry.profile)
             merged_entry = {**alias_level_config, **dict(alias_entry.config)}

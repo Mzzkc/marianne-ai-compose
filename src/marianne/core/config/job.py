@@ -601,7 +601,10 @@ class MovementDef(BaseModel):
     instrument_fallbacks: list[str] = Field(
         default_factory=list,
         description="Default fallback chain for sheets in this movement. "
-        "Overrides score-level instrument_fallbacks for sheets in this movement.",
+        "Overrides score-level instrument_fallbacks for sheets in this movement. "
+        "An explicit empty list means these sheets have no fallback at all: an "
+        "instrument alias's own later chain entries and a class's later entries "
+        "are not added back, and no admission modifier moves them.",
     )
     cadenzas: list[MovementCadenzaItem] = Field(
         default_factory=list,
@@ -834,7 +837,10 @@ class SheetConfig(BaseModel):
             "Per-sheet instrument fallback overrides. "
             "Map of sheet_num -> list of fallback instrument names. "
             "Replaces (does not merge with) inherited fallback chains. "
-            "An empty list explicitly disables fallbacks for that sheet. "
+            "An empty list explicitly disables fallbacks for that sheet: the "
+            "sheet runs only on its primary, an instrument alias's own later chain "
+            "entries and a class's later entries are not added back, and no "
+            "admission modifier (capacity, balance, independence) moves it. "
             "Example: {3: ['gemini-cli', 'ollama'], 5: []}"
         ),
     )
