@@ -703,7 +703,9 @@ async def test_concert_child_inherits_the_parent_runtime_variables(tmp_path: Pat
 def _capped_loop_checkpoint() -> CheckpointState:
     checkpoint = _failed_loop_checkpoint("max_iterations")
     for num in (2, 3, 4):
-        checkpoint.sheets[num] = SheetState(sheet_num=num, status=SheetStatus.COMPLETED, total_cost_usd=1)
+        checkpoint.sheets[num] = SheetState(
+            sheet_num=num, status=SheetStatus.COMPLETED, total_cost_usd=1,
+        )
     return checkpoint
 
 

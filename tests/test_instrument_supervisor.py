@@ -1,6 +1,6 @@
 """The Linux instrument supervisor: every descendant of an instrument dies with it.
 
-Pallas, 20 Oct 2026: an agent's filesystem search helpers (a Glob from ``/``)
+One venue, 20 Oct 2026: an agent's filesystem search helpers (a Glob from ``/``)
 outlived their sheet at ppid 1 for hours and saturated the disk, because the
 backend's kill reaches the instrument's process group while a grandchild whose
 parent already exited had re-parented to init. The supervisor is a child

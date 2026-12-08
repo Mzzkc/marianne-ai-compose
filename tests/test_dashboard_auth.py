@@ -837,7 +837,7 @@ class TestExposureWarning:
         for mode in AuthMode:
             assert exposure_warning(host, AuthConfig(mode=mode)) is None
 
-    @pytest.mark.parametrize("host", ["0.0.0.0", "::", "10.0.0.5", "pallas.local", ""])
+    @pytest.mark.parametrize("host", ["0.0.0.0", "::", "10.0.0.5", "myhost.local", ""])
     def test_localhost_only_on_a_network_bind_warns(self, host: str) -> None:
         from marianne.dashboard.auth import AuthMode, exposure_warning
 

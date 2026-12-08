@@ -666,7 +666,7 @@ class CliCommand(BaseModel):
         "process group that adopts any grandchild whose parent exits (an agent's "
         "search helper, a disowned shell) and ends and reaps every adopted "
         "process when the instrument exits or the attempt is torn down. Without "
-        "it such grandchildren re-parent to init and outlive the sheet (Pallas, "
+        "it such grandchildren re-parent to init and outlive the sheet (one venue, "
         "20 Oct 2026). Set False only for an instrument the supervisor cannot "
         "wrap (not Linux, or a binary that must be the direct child of the "
         "conductor).",

@@ -52,7 +52,7 @@ def _no_venue_class_layer(
     monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
 ) -> None:
     """The venue class layer is ``<cwd>/.marianne/classes.yaml``. A developer
-    checkout may carry one (Pallas seats GLM there); tests that reason about
+    checkout may carry one (some venues seat GLM there); tests that reason about
     the packaged default must not see it. Tests that want a venue layer
     patch ``class_source_paths`` themselves.
     """

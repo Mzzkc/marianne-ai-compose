@@ -255,7 +255,7 @@ class FlowEngine:
         reason: str | None = None
         # A cap reached at this boundary. It is consulted only AFTER `until`:
         # a loop whose goal was met on its last pass ends condition_met, so
-        # the status hint ("the until was not met") stays true (the clamonacc
+        # the status hint ("the until was not met") stays true (a rewrite
         # proof, 5 Nov 2026: the behaviour round went GREEN on the pass that
         # took it over its cost cap and was recorded as cost_limit_exceeded).
         cap_reason: str | None = None

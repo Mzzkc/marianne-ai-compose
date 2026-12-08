@@ -414,7 +414,7 @@ async def test_terminal_write_over_fermata_releases_escalation_ownership(
 
 
 # --------------------------------------------------------------------------
-# A cap reached on the pass that met `until` ends condition_met (the clamonacc
+# A cap reached on the pass that met `until` ends condition_met (a rewrite
 # proof, 5 Nov 2026: the behaviour round went GREEN on the pass that took it
 # over its $45 cap and was recorded cost_limit_exceeded, so status said "the
 # until was not met" over a met goal).

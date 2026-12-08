@@ -4,7 +4,7 @@ The conductor resolves ``.marianne/classes.yaml`` from ITS working directory
 (``$HOME`` under the shipped systemd unit), so a checkout's venue file reached
 ``mzt validate`` but never dispatch: an edit to it followed by ``mzt conductor
 reload`` changed what the validator printed and not what the conductor ran
-(Pallas, 2026-11-08, while reseating classes around a quota outage).
+(one venue, 2026-11-08, while reseating classes around a quota outage).
 """
 
 from __future__ import annotations

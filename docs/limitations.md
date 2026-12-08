@@ -123,7 +123,7 @@ Run `mzt instruments list` to see all available instruments and their status.
 ### Gemini CLI Requires Locally Verified Authentication
 
 The shipped `gemini-cli` remains `execution_status: unsupported`: the default
-individual-tier OAuth path on Pallas returned `UNSUPPORTED_CLIENT` /
+individual-tier OAuth path on one venue returned `UNSUPPORTED_CLIENT` /
 `IneligibleTierError`. A runnable API-key path is available (GH #469): export
 `GEMINI_API_KEY`, copy the full builtin to
 `~/.marianne/instruments/gemini-cli.yaml`, and run

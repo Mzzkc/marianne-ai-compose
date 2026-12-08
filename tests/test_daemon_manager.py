@@ -3319,7 +3319,7 @@ class TestStartObserverCreatesWorkspace:
 
 class TestShutdownSettledPause:
     """A PAUSED job with no musician in flight must not hold graceful shutdown
-    for the whole timeout (Pallas 2026-10-21: two restarts took exactly 300 s
+    for the whole timeout (one venue, 2026-10-21: two restarts took exactly 300 s
     with running_jobs=0, each blocked on a paused job's task)."""
 
     @pytest.mark.asyncio

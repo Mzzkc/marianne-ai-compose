@@ -1,5 +1,5 @@
 {
-  "census": "/home/emzi/Projects/WORKSPACES/marianne-expansion-20261009/sentinel-validation-research-run/cycle-state/validation-corpus-census.yaml",
+  "census": "validation-corpus-census.yaml (captured outside this repository)",
   "files": {
     "agents:adversary/scores/full-lifecycle.yaml": {
       "issues": {

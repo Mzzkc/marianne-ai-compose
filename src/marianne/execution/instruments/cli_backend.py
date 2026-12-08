@@ -345,7 +345,7 @@ def _terminal_json_object(data: Any) -> Any:
     """The CLI's terminal result object from ``--output-format json`` output.
 
     Most CLIs print one JSON object. Claude Code prints an ARRAY of stream
-    events instead when the user's settings carry ``verbose: true`` (Pallas,
+    events instead when the user's settings carry ``verbose: true`` (one venue,
     2026-10-21): system, assistant and user events, then one
     ``{"type": "result", ...}`` object carrying ``result``, ``usage`` and
     ``structured_output``. Every dot-path in a json profile is written

@@ -977,7 +977,7 @@ class TestListJobsJsonOutput:
 
 
 # ---------------------------------------------------------------------------
-# Loop state and sheet-accumulated cost (clamonacc proof, 5 Nov 2026)
+# Loop state and sheet-accumulated cost (a rewrite proof, 5 Nov 2026)
 # ---------------------------------------------------------------------------
 
 

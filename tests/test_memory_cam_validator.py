@@ -50,7 +50,7 @@ def test_score_cannot_carry_the_connection(tmp_path: Path) -> None:
     for key, value in (
         ("base_url", "'http://127.0.0.1:8321'"),
         ("api_key_env", "ANTHROPIC_API_KEY"),
-        ("api_key_file", "/home/x/.secrets/token"),
+        ("api_key_file", "/home/x/keys/token"),
         ("allow_remote", "true"),
     ):
         (i,) = _run(MemoryCamSettingsCheck(), tmp_path, f"{{{key}: {value}}}")

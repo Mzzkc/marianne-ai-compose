@@ -72,7 +72,7 @@ mzt instruments list
 
 The shipped Gemini profile stays `execution_status: unsupported` because the
 default individual-tier OAuth path returned `UNSUPPORTED_CLIENT` /
-`IneligibleTierError` on Pallas. Exporting a key alone does not enable that
+`IneligibleTierError` on one venue. Exporting a key alone does not enable that
 profile. Use `GEMINI_API_KEY` as the primary credential; existing
 `GOOGLE_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`, `GOOGLE_CLOUD_PROJECT`, and
 `CLOUDSDK_CONFIG` configurations remain recognized auth signals. An auth
@@ -729,7 +729,7 @@ its own session and process group; with `command.supervise` (the default on
 Linux) the direct child is the instrument supervisor, which shares that
 group and adopts every descendant whose parent exits. Teardown signals the
 group, the supervisor ends and reaps what it adopted, and the backend's
-descendant reaper settles anything the supervisor could not see. On Pallas
+descendant reaper settles anything the supervisor could not see. On one venue
 (20 Oct 2026) eight `bfs`/`ugrep` searches from `/` outlived their sheets at
 ppid 1 for hours and saturated the disk; the supervisor is the fix, and the
 `low` I/O class bounds the damage a live search can do. For interactive

@@ -5460,13 +5460,13 @@ class JobManager:
             # Wait for running tasks to complete (up to timeout). A PAUSED
             # job whose musicians have all settled is already at rest: its
             # task waits for a resume that cannot arrive during shutdown, so
-            # waiting on it only burns the whole timeout (Pallas 2026-10-21:
+            # waiting on it only burns the whole timeout (one venue, 2026-10-21:
             # two restarts each took exactly 300 s with running_jobs=0). It
             # is cancelled below with the rest and stays PAUSED on disk.
             # GH #476 gap 2: a job paused at a sheet boundary keeps its current
             # sheet in flight until the musician ends, yet that sheet is
             # discarded and re-run on resume by design. Waiting the whole
-            # budget for it buys nothing (Pallas 21 Oct and 22 Oct: eight and
+            # budget for it buys nothing (one venue, 21 Oct and 22 Oct: eight and
             # four boundary-paused jobs each held a 300 s drain). End those
             # musicians now; the pause stays on disk and resume re-runs the
             # sheet. RUNNING jobs still get the full drain.

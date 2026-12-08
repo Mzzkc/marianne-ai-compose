@@ -88,7 +88,7 @@ def _classify_socket_error(exc: OSError, socket_path: Path, *, stage: str) -> Da
     on a socket that exists (EINVAL after a connect that landed in a full
     listen backlog, EAGAIN, EPIPE on the first write, a timeout) proves only
     that the conductor did not answer: it may be alive and blocked on disk
-    (Pallas 15 Oct 2026, GH #455). That state must never be reported as
+    (one venue, 15 Oct 2026, GH #455). That state must never be reported as
     "not running" with a `mzt start` hint.
     """
     if isinstance(exc, PermissionError) or exc.errno in (errno.EACCES, errno.EPERM):

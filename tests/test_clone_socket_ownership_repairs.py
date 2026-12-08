@@ -335,7 +335,7 @@ async def test_symlink_lock_refuses_before_launch(tmp_path: Path, upstream_comma
 
 
 def test_long_clone_mcp_path_keeps_unix_socket_headroom(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(Path, "home", lambda: Path("/home/emzi"))
+    monkeypatch.setattr(Path, "home", lambda: Path("/home/user"))
     base = DaemonConfig(
         mcp_pool=McpPoolConfig(
             servers={

@@ -116,7 +116,7 @@ def test_a_named_operator_endpoint_is_used(short_tmp: Path) -> None:
 @pytest.mark.parametrize("key,value", [
     ("base_url", "http://127.0.0.1:1"),
     ("api_key_env", "ANTHROPIC_API_KEY"),
-    ("api_key_file", "/home/someone/.secrets/token"),
+    ("api_key_file", "/home/someone/keys/token"),
     ("allow_remote", True),
 ])
 def test_a_score_cannot_set_the_connection_at_dispatch(

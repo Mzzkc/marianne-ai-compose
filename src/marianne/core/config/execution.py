@@ -31,7 +31,7 @@ class RetryConfig(BaseModel):
         "non-zero within startup_failure_window_seconds did no work (the harness "
         "could not boot: locked local store, session not found, provider "
         "refused at launch). Retrying such a failure on the ordinary backoff "
-        "burns the whole budget inside one transient outage (Pallas, "
+        "burns the whole budget inside one transient outage (one venue, "
         "2026-10-21: three attempts in 75 s against a locked opencode.db). The "
         "floor applies to the computed backoff, so an exponential backoff "
         "that is already longer is unchanged. 0 disables the floor.",

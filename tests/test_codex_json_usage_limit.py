@@ -1,6 +1,6 @@
 """Codex `--json` reports its quota refusal on stdout, not stderr (6 Nov 2026).
 
-The clamonacc proof's characterize loop ran eight no-op passes in six seconds:
+A rewrite proof's characterize loop ran eight no-op passes in six seconds:
 each `codex exec --json` ended with one JSONL record carrying
 `codex_error_info: usage_limit_exceeded`, exit 1, stderr empty. The stderr-only
 rate-limit scan (GH #189) saw nothing, the plain exit was rescued through the

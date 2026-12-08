@@ -1521,7 +1521,7 @@ memory_backends:
       timeout_seconds: 10
     lab:
       base_url: https://cam.lab.example
-      api_key_file: ~/.secrets/cam-lab    # or the path of a file that holds the key
+      api_key_file: ~/.config/cam/api-key    # or the path of a file that holds the key
       allow_remote: true
 ```
 

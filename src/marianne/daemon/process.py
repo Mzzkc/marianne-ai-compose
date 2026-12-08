@@ -204,7 +204,7 @@ def start_conductor(
                 # exists to reach. A supervisor with Restart=on-failure (the
                 # shipped systemd user unit) read exit 1 as a crash and
                 # restarted every 30 s for three days against a hand-started
-                # conductor (Pallas, GH #459). Exit 0 ends that loop; the
+                # conductor (one venue, GH #459). Exit 0 ends that loop; the
                 # message still names the PID so a human sees what happened.
                 typer.echo(f"{label} is already running (PID {pid}){legacy_note}")
                 raise typer.Exit(0)

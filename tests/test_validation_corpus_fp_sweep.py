@@ -1,6 +1,7 @@
 """Corpus regression gate: a new validator check must earn every new hit."""
 
 import json
+import os
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
@@ -13,7 +14,9 @@ from marianne.validation.runner import ValidationRunner, create_default_checks
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests/fixtures/validation_corpus_baseline.json"
-AGENTS = Path("/home/emzi/Projects/AGENTS/agents")
+# The agents corpus lives outside this repository. Point MARIANNE_AGENTS_CORPUS at a
+# checkout of it to run that half of the sweep; without it the half skips.
+AGENTS = Path(os.environ.get("MARIANNE_AGENTS_CORPUS", "~/Projects/AGENTS/agents")).expanduser()
 
 
 def test_venue_yaml_inventory_is_covered() -> None:

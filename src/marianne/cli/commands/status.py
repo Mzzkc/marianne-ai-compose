@@ -730,7 +730,7 @@ async def _list_jobs(
 
     # Limit caps the terminal history only. A live row is never hidden by
     # paging: a conductor with 25 running jobs and a 20-row page told its
-    # operator "0 RUNNING" for the ones that fell off (Pallas, 20 Oct 2026).
+    # operator "0 RUNNING" for the ones that fell off (one venue, 20 Oct 2026).
     live = [j for j in jobs if _is_live_row(j)]
     rest = [j for j in jobs if not _is_live_row(j)]
     hidden = max(0, len(rest) - limit)
@@ -956,7 +956,7 @@ def _loop_rows(job: CheckpointState) -> list[dict[str, Any]]:
     """One row per ``sheet.loops`` span: iteration, phase, exit reason, spend.
 
     A loop that ended on ``cost_limit_exceeded`` or ``max_iterations`` left
-    its ``until`` unmet; nothing else in status said so (the clamonacc proof,
+    its ``until`` unmet; nothing else in status said so (a rewrite proof,
     5 Nov 2026: the characterize loop stopped at $26.02 against a $25 cap
     with the floor unmet, and status read "$0.00").
     """

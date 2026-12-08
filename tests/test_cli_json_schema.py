@@ -521,7 +521,7 @@ async def test_concurrent_schema_a_b_no_cross_leak() -> None:
 # =========================================================================
 # Claude Code under `verbose: true` prints an ARRAY of stream events for
 # `--output-format json`; the terminal `type: result` object carries the
-# result, usage and structured_output (Pallas, 2026-10-21).
+# result, usage and structured_output (one venue, 2026-10-21).
 # =========================================================================
 
 
