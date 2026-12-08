@@ -301,6 +301,18 @@ class BackendPool:
             and profile.cli.interactive.enabled_by_default
         )
 
+    def has_profile(self, instrument_name: str) -> bool:
+        """Whether ``acquire`` could build a backend for this instrument.
+
+        The registry is the pool's own authority: a name it does not hold is
+        refused at acquisition, so the scheduler must not choose it.
+        """
+        return self._registry.get(instrument_name) is not None
+
+    def loaded_profile_names(self) -> frozenset[str]:
+        """Every instrument name this pool can currently acquire."""
+        return frozenset(profile.name for profile in self._registry.list_all())
+
     async def acquire(
         self,
         instrument_name: str,

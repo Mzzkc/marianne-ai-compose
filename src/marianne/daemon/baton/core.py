@@ -27,7 +27,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 if TYPE_CHECKING:
     from marianne.daemon.baton.dispatch import DispatchConfig
@@ -81,6 +81,14 @@ from marianne.daemon.baton.state import (
 _logger = get_logger("daemon.baton.core")
 
 CronHandler = Callable[[CronTick], Awaitable[None]]
+
+
+class ProfileAuthority(Protocol):
+    """Anything that knows which instrument profiles are loaded and usable."""
+
+    def loaded_profile_names(self) -> frozenset[str]:
+        """Every instrument name that could be acquired right now."""
+        ...
 
 
 @dataclass
@@ -208,6 +216,11 @@ class BatonCore:
         # Canonical skip transitions use the same drain-and-publish pattern,
         # including scheduler-created dependency/fail-fast skips.
         self._skip_events: list[SheetSkipped] = []
+
+        # Who knows which instrument profiles are loaded and usable. None until
+        # the adapter binds the backend pool; direct callers and bare cores keep
+        # the baton's own registration as the voucher (#607).
+        self._profile_authority: ProfileAuthority | None = None
 
         # Per-model concurrency limits from instrument profiles.
         # Keys: "instrument:model", values: max_concurrent.
@@ -457,6 +470,14 @@ class BatonCore:
             )
         return current
 
+    def set_profile_authority(self, authority: ProfileAuthority | None) -> None:
+        """Bind (or unbind) the source of truth for which profiles are loaded.
+
+        The backend pool refuses an instrument its registry does not hold, so a
+        fallback is only worth choosing while the pool could acquire it (#607).
+        """
+        self._profile_authority = authority
+
     def build_dispatch_config(
         self,
         *,
@@ -495,6 +516,11 @@ class BatonCore:
 
         return DispatchConfig(
             max_concurrent_sheets=max_concurrent_sheets,
+            profile_loaded=(
+                self._profile_authority.loaded_profile_names()
+                if self._profile_authority is not None
+                else None
+            ),
             instrument_concurrency=concurrency,
             model_concurrency=dict(self._model_concurrency),
             rate_limited_instruments=rate_limited,
