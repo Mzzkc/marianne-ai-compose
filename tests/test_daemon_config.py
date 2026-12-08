@@ -374,19 +374,35 @@ class TestLoadConfig:
         assert config.config_file == cfg_path.resolve()
         assert config.max_concurrent_jobs == 3
 
-    def test_load_with_none_returns_defaults(self):
-        """_load_config(None) returns defaults; config_file depends on auto-discovery."""
+    def test_load_with_none_returns_defaults(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ):
+        """_load_config(None) with no auto-discovered file returns the defaults.
+
+        The home directory is a temporary one: a developer's own
+        ~/.marianne/conductor.yaml is a fact about one machine and must not
+        decide this test (it failed where that file set max_concurrent_jobs).
+        """
         from marianne.daemon.process import _load_config
 
+        monkeypatch.setenv("HOME", str(tmp_path))
         config = _load_config(None)
-        # When ~/.marianne/conductor.yaml exists, auto-discovery sets config_file;
-        # otherwise config_file is None.  Either way, defaults apply.
-        default_path = Path("~/.marianne/conductor.yaml").expanduser()
-        if default_path.exists():
-            assert config.config_file == default_path.resolve()
-        else:
-            assert config.config_file is None
+        assert config.config_file is None
         assert config.max_concurrent_jobs == 15  # default
+
+    def test_load_with_none_discovers_the_home_config(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ):
+        """_load_config(None) reads ~/.marianne/conductor.yaml when it exists."""
+        from marianne.daemon.process import _load_config
+
+        monkeypatch.setenv("HOME", str(tmp_path))
+        discovered = tmp_path / ".marianne" / "conductor.yaml"
+        discovered.parent.mkdir()
+        discovered.write_text("max_concurrent_jobs: 7\n")
+        config = _load_config(None)
+        assert config.config_file == discovered.resolve()
+        assert config.max_concurrent_jobs == 7
 
     def test_load_nonexistent_file_returns_defaults(self, tmp_path: Path):
         """_load_config with non-existent file returns defaults."""
