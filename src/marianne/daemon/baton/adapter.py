@@ -183,6 +183,20 @@ _INBOX_WARN_INTERVAL = 30.0  # seconds between repeated high-water warnings
 #   - high_confidence, output_pattern — have no prompt guidance template.
 #   - error, and anything unlisted — not guidance about doing the work.
 # Types that describe how a sheet went wrong or what to do differently stay.
+# Byte cap on the learned-pattern block a Musician receives (#596, IDIOM-LS1).
+# Stated on the rendered section, not on the list the builder fetches:
+# PromptBuilder._format_patterns_section (prompts/templating.py) shows the
+# first _PATTERNS_RENDERED_LINES lines inside _PATTERNS_SECTION_OVERHEAD_BYTES
+# of fixed boilerplate, adding "N. " and a newline to each. Both numbers are
+# pinned by tests/test_ls1_learning_noise_596.py against the real renderer:
+# if you change how many lines that renderer shows or the text it wraps them
+# in, that test fails and these two constants must change with it.
+LEARNED_PATTERN_BLOCK_MAX_BYTES = 2048
+_PATTERNS_RENDERED_LINES = 5
+_PATTERNS_SECTION_OVERHEAD_BYTES = 198
+_PER_LINE_OVERHEAD_BYTES = 4  # "N. " + "\n"
+_TRUNCATION_MARKER = " …[truncated]"
+
 INJECTABLE_PATTERN_TYPES: frozenset[str] = frozenset({
     "validation_failure",
     "retry_success",
@@ -192,6 +206,29 @@ INJECTABLE_PATTERN_TYPES: frozenset[str] = frozenset({
     "semantic_failure",
     "semantic_insight",
 })
+
+
+def _cap_line_bytes(line: str, max_bytes: int, marker: str = _TRUNCATION_MARKER) -> str:
+    """Shorten ``line`` to at most ``max_bytes`` UTF-8 bytes, ending in ``marker``.
+
+    A line that already fits is returned unchanged. Otherwise the marker takes
+    the last bytes and the cut lands on a codepoint boundary, so a multi-byte
+    character is never split: decoding with ``errors="ignore"`` drops exactly
+    the incomplete trailing sequence. When ``max_bytes`` cannot hold the
+    marker, the result is the longest prefix of the marker that does fit
+    (possibly ""), so the output is never longer than ``max_bytes``.
+    """
+    encoded = line.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return line
+    if max_bytes <= 0:
+        return ""
+    marker_bytes = marker.encode("utf-8")
+    room = max_bytes - len(marker_bytes)
+    if room < 0:
+        # The marker itself does not fit: shorten it on a codepoint boundary.
+        return marker_bytes[:max_bytes].decode("utf-8", errors="ignore")
+    return encoded[:room].decode("utf-8", errors="ignore") + marker
 
 
 @dataclass
@@ -2181,6 +2218,7 @@ class BatonAdapter:
         entries = [
             (r.id, s) for r in records if (s := self._pattern_to_str(r)) is not None
         ]
+        entries = self._cap_learned_pattern_block(entries)
         return entries or None
 
     def _learning_patterns_enabled(self, job_id: str | None) -> bool:
@@ -2241,6 +2279,44 @@ class BatonAdapter:
         tags = self._job_spec_tags.get(job_id, {}).get(sheet_num, [])
         fragments = spec_config.get_fragments_by_tags(tags)
         return fragments or None
+
+    @staticmethod
+    def _cap_learned_pattern_block(
+        entries: list[tuple[str, str]],
+    ) -> list[tuple[str, str]]:
+        """Bound the learned-pattern block a Musician receives to its byte cap.
+
+        Only the first ``_PATTERNS_RENDERED_LINES`` lines reach the prompt, so
+        only they spend the text budget; later entries are never rendered and
+        are left as they are. An over-long line is truncated on a UTF-8
+        boundary rather than skipped, so which patterns are shown does not
+        depend on a tie-break in the store's priority ordering.
+
+        The budget is shared fairly rather than first-come-first-served: each
+        rendered line is guaranteed an equal share of the text budget up
+        front, and may use whatever earlier lines left over. Without that, one
+        enormous first line would leave the others nothing but a marker.
+
+        Every entry keeps its id and its position, so applied-pattern feedback
+        stays paired with what was injected.
+        """
+        shown = entries[:_PATTERNS_RENDERED_LINES]
+        if not shown:
+            return []
+        budget = (
+            LEARNED_PATTERN_BLOCK_MAX_BYTES
+            - _PATTERNS_SECTION_OVERHEAD_BYTES
+            - _PATTERNS_RENDERED_LINES * _PER_LINE_OVERHEAD_BYTES
+        )
+        capped: list[tuple[str, str]] = []
+        for index, (pattern_id, line) in enumerate(shown):
+            remaining_lines = len(shown) - index
+            # This line's share: an equal slice, plus anything banked so far.
+            share = budget // remaining_lines
+            line = _cap_line_bytes(line, share)
+            budget -= len(line.encode("utf-8"))
+            capped.append((pattern_id, line))
+        return capped + list(entries[_PATTERNS_RENDERED_LINES:])
 
     @staticmethod
     def _pattern_to_str(pattern: PatternRecord) -> str | None:

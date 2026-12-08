@@ -307,3 +307,205 @@ class TestInjectablePatternTypes:
             assert got == {"resource_anomaly", "semantic_insight"}
         finally:
             store.close()
+
+
+# ── C3: byte cap on the rendered learned-pattern block ─────────────────────
+
+
+def _long_record(store: GlobalLearningStore, name: str, size: int) -> str:
+    """A semantic_insight whose rendered line is about ``size`` bytes long."""
+    # "[○] name: " + description  -> description carries nearly all the bytes.
+    return _record(
+        store,
+        "semantic_insight",
+        name,
+        description="x" * size,
+    )
+
+
+def _rendered_section(entries: list[tuple[str, str]]) -> bytes:
+    """The bytes the Musician actually receives, from the REAL renderer."""
+    from marianne.prompts.templating import PromptBuilder
+
+    texts = [text for _, text in entries]
+    return PromptBuilder._format_patterns_section(PromptBuilder, texts).encode("utf-8")
+
+
+class TestLearnedPatternByteCap:
+    """C3: the learned-pattern block a Musician receives stays under its byte cap.
+
+    The cap is stated on what is received, not on what the builder fetches.
+    ``PromptBuilder._format_patterns_section`` shows the first 5 of the
+    builder's lines inside 198 bytes of fixed boilerplate, adding ``"N. "`` and
+    a newline to each. So the cap binds on the first 5 lines, with a text
+    budget of 2048 - 198 - 5*4 = 1830 bytes. These tests assert against the
+    real renderer, so a change to that boilerplate breaks them rather than
+    silently moving the cap.
+    """
+
+    CAP = 2048
+
+    @pytest.mark.asyncio
+    async def test_section_stays_under_cap_when_first_line_alone_exceeds_it(
+        self, tmp_path: Path
+    ) -> None:
+        """One enormous pattern is truncated, not skipped and not passed through."""
+        from marianne.daemon.baton.adapter import BatonAdapter
+
+        store = GlobalLearningStore(tmp_path / "learning.db")
+        _long_record(store, "huge", size=5000)
+        _record(store, "semantic_insight", "small", description="A short insight.")
+        adapter = BatonAdapter(learning_store=store)
+        try:
+            entries = await adapter._build_learned_patterns("claude-code")
+            assert entries is not None and len(entries) == 2
+            assert len(_rendered_section(entries)) <= self.CAP
+            # truncated, not dropped: the huge pattern still contributes text
+            assert len(entries[0][1]) > len("x" * 200)
+            assert "truncated" in entries[0][1]
+        finally:
+            store.close()
+
+    @pytest.mark.asyncio
+    async def test_section_stays_under_cap_when_lines_sum_over_it(
+        self, tmp_path: Path
+    ) -> None:
+        """Five lines that are each under the cap but sum past it are trimmed."""
+        from marianne.daemon.baton.adapter import BatonAdapter
+
+        store = GlobalLearningStore(tmp_path / "learning.db")
+        # each line ~450 bytes -> ~2250 bytes for five, over the 1830 budget
+        for i in range(5):
+            _long_record(store, f"line-{i}", size=430)
+        adapter = BatonAdapter(learning_store=store)
+        try:
+            entries = await adapter._build_learned_patterns("claude-code")
+            assert entries is not None and len(entries) == 5
+            assert len(_rendered_section(entries)) <= self.CAP
+            # no line was skipped to get there
+            assert len(entries) == 5
+        finally:
+            store.close()
+
+    @pytest.mark.asyncio
+    async def test_small_patterns_are_untouched(self, tmp_path: Path) -> None:
+        """A block that already fits is byte-for-byte what it was before the cap."""
+        from marianne.daemon.baton.adapter import BatonAdapter
+
+        store = GlobalLearningStore(tmp_path / "learning.db")
+        _record(store, "semantic_insight", "a", description="First insight.")
+        _record(store, "validation_failure", "b", description="Second insight.")
+        adapter = BatonAdapter(learning_store=store)
+        try:
+            entries = await adapter._build_learned_patterns("claude-code")
+            assert entries is not None
+            assert [text for _, text in entries] == [
+                "[○] a: First insight.",
+                "[○] b: Second insight.",
+            ]
+        finally:
+            store.close()
+
+    @pytest.mark.parametrize(
+        ("line", "max_bytes", "expected"),
+        [
+            # Each case's input is LONGER than its budget, so a cut really happens.
+            # room = budget - 3 (marker "…"). The cut lands on a codepoint boundary.
+            ("ééééé", 5, "é…"),  # room 2: one 2-byte 'é', not half of the second
+            ("ééééé", 9, "ééé…"),  # room 6: exactly three
+            ("中文字中", 6, "中…"),  # room 3: one 3-byte code point
+            ("a\U0001D11Eba", 5, "a…"),  # room 2: 'a' fits, the 4-byte one does not
+            # room 5: 'a' plus one whole 4-byte code point fits exactly
+            ("a\U0001D11Eba\U0001D11Eb", 8, "a\U0001D11E…"),
+            # room 4: a 4-byte code point would leave no room for the marker
+            ("a\U0001D11Eba\U0001D11Eb", 7, "a…"),
+            ("abcdefghijklmnopqrstuvwxyz", 8, "abcde…"),  # ASCII: room 5 is a plain byte count
+            # A line that already fits is returned unchanged, with no marker.
+            ("éé", 7, "éé"),
+            ("abcdef", 6, "abcdef"),
+            # A budget that cannot hold the marker yields what fits of it, never more.
+            ("abcdef", 0, ""),
+            ("abcdef", 2, ""),
+            ("abcdef", 1, ""),
+        ],
+    )
+    def test_truncation_respects_utf8_boundaries(
+        self, line: str, max_bytes: int, expected: str
+    ) -> None:
+        """A line is cut on a codepoint boundary and never exceeds its budget."""
+        from marianne.daemon.baton.adapter import _cap_line_bytes
+
+        out = _cap_line_bytes(line, max_bytes=max_bytes, marker="…")
+        assert out == expected
+        assert len(out.encode("utf-8")) <= max_bytes
+        out.encode("utf-8").decode("utf-8")  # strict: valid UTF-8
+
+
+    @pytest.mark.asyncio
+    async def test_one_huge_line_does_not_starve_the_others(self, tmp_path: Path) -> None:
+        """A giant first line leaves the other shown lines a real share, not a bare marker."""
+        from marianne.daemon.baton.adapter import (
+            LEARNED_PATTERN_BLOCK_MAX_BYTES,
+            BatonAdapter,
+        )
+
+        store = GlobalLearningStore(tmp_path / "learning.db")
+        _long_record(store, "huge", size=5000)
+        for i in range(4):
+            _long_record(store, f"tail-{i}", size=200)
+        adapter = BatonAdapter(learning_store=store)
+        try:
+            entries = await adapter._build_learned_patterns("claude-code")
+            assert entries is not None and len(entries) == 5
+            rendered = len(_rendered_section(entries))
+            assert rendered <= LEARNED_PATTERN_BLOCK_MAX_BYTES
+            # every shown line still carries text of its own pattern
+            for _, text in entries[:5]:
+                assert text.count("x") >= 100, text
+            # only the line that had to give something up is marked
+            marked = [text for _, text in entries if "truncated" in text]
+            assert len(marked) == 1
+            assert "truncated" in entries[0][1]
+        finally:
+            store.close()
+
+    @pytest.mark.asyncio
+    async def test_ids_stay_paired_with_what_was_injected(self, tmp_path: Path) -> None:
+        """Every entry keeps its id and position, including the never-rendered tail."""
+        from marianne.daemon.baton.adapter import BatonAdapter
+
+        store = GlobalLearningStore(tmp_path / "learning.db")
+        ids = [_long_record(store, f"p-{i}", size=400) for i in range(9)]
+        adapter = BatonAdapter(learning_store=store)
+        try:
+            entries = await adapter._build_learned_patterns("claude-code")
+            assert [pid for pid, _ in entries] == ids
+            assert all(text for _, text in entries)
+        finally:
+            store.close()
+
+    def test_renderer_constants_match_the_real_renderer(self) -> None:
+        """The cap's assumptions about prompts/templating.py are still true.
+
+        The cap is enforced in the adapter but the block is assembled in
+        ``PromptBuilder._format_patterns_section``. If that renderer changes how
+        many lines it shows or what boilerplate it adds, the cap's budget is
+        wrong — so the assumptions are asserted against the real function here.
+        """
+        from marianne.daemon.baton.adapter import (
+            _PATTERNS_RENDERED_LINES,
+            _PATTERNS_SECTION_OVERHEAD_BYTES,
+        )
+        from marianne.prompts.templating import PromptBuilder
+
+        section = PromptBuilder._format_patterns_section
+        lines = [f"L{i}" for i in range(12)]
+        shown = section(PromptBuilder, lines)
+        # the 6th line (and beyond) never reaches the prompt
+        assert "6. L5" not in shown
+        assert "5. L4" in shown
+        assert sum(1 for i in range(12) if f"{i + 1}. L{i}" in shown) == _PATTERNS_RENDERED_LINES
+
+        # fixed cost = section(one one-byte line) - that line's own bytes
+        one = section(PromptBuilder, ["X"])
+        assert len(one.encode("utf-8")) - len("1. X\n") == _PATTERNS_SECTION_OVERHEAD_BYTES
