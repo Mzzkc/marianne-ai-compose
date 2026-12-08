@@ -21,47 +21,64 @@
 # ║               difference is waived by scope (which lines, or the exit       ║
 # ║               code), never by filename alone                                ║
 # ║                                                                             ║
-# ║  After behaviour is complete, a bounded refinement loop improves the new    ║
-# ║  code: three critics on different models (idiom, spec, structural           ║
-# ║  fidelity to the source), then a refiner that keeps only edits the whole    ║
-# ║  oracle still passes. Matching the source's decomposition is rewarded in    ║
-# ║  the final scorecard, never required over a test, a spec rule or an idiom.  ║
+# ║   After behaviour is complete, a bounded refinement loop improves the new   ║
+# ║   code: three critics on different models (idiom, spec, structural          ║
+# ║   fidelity to the source), then a refiner that keeps only edits the whole   ║
+# ║   oracle still passes. Matching the source's decomposition is rewarded in   ║
+# ║   the final scorecard, never required over a test, a spec rule or an idiom. ║
 # ║                                                                             ║
-# ║  Stages (one iteration):                                                    ║
-# ║    1  Reconnaissance       map modules, deps, spec drops/adds               ║
-# ║    2  Coverage Baseline    measure source coverage (follows subprocesses)   ║
-# ║    3  Characterize         LOOP: tests against the SOURCE until the floor   ║
-# ║    4  Oracle Inventory     classify tests per tier; differential corpus     ║
-# ║    5  Decomposition        units bound to tests + the structure to mirror   ║
-# ║    6  Gate                 PROCEED / CONVERGED                              ║
-# ║   ┌ behaviour_round LOOP (7-9) until every tier is green (cap 3)            ║
-# ║   │ 7  Unit Loop           inner LOOP: one unit per pass, red → green       ║
-# ║   │ 8  Oracle ×4           unit / integration / functional / differential   ║
-# ║   └ 9  Behaviour Gate      all green + target coverage ≥ floor, else        ║
+# ║   A limitation has a consequence (assets/rewrite_ledger.py): every report   ║
+# ║   ends with a `## Caveats` section whose records carry a measured share;    ║
+# ║   the caveat gate computes whole-source coverage with every excluded line   ║
+# ║   counted as UNPROVEN, and COMPLETE is refused above `max_unproven_share`.  ║
+# ║   No stage writes a unit's status: the ledger sheet derives DONE / RED from ║
+# ║   the acceptance command at HEAD; every critique is stamped with the commit ║
+# ║   it judged, and a stale critique is re-run by the loop, not failed.        ║
+# ║                                                                             ║
+# ║   Stages (one iteration):                                                   ║
+# ║      1  Reconnaissance       map modules, deps, spec drops/adds             ║
+# ║      2  Coverage Baseline    measure source coverage (follows subprocesses) ║
+# ║      3  Characterize         LOOP: tests against the SOURCE to the floor;   ║
+# ║                              an unreachable module becomes a record         ║
+# ║      4  Oracle Inventory     classify tests per tier; differential corpus;  ║
+# ║                              declares skipped / unexpressed / flaky records ║
+# ║      5  Decomposition        units bound to tests + the structure to mirror ║
+# ║      6  Ledger               cli: freeze the source once; derive DONE / RED ║
+# ║     ┌ behaviour_round LOOP (7-10) until every tier is green (cap 3)         ║
+# ║     │ 7  Ledger (unit pass)  cli: derive the status before each unit pass   ║
+# ║     │ 8  Unit Loop           inner LOOP: the FIRST RED unit; one the host   ║
+# ║     │                       cannot turn green becomes a blocked_unit record ║
+# ║     │ 9  Oracle ×4           unit / integration / functional / differential ║
+# ║     └ 10 Behaviour Gate      all green + target coverage ≥ floor, else      ║
 # ║                             reopen the failing units                        ║
-# ║   10  Refinement Baseline  metrics + structure map before refining          ║
-# ║   ┌ refine_pass LOOP (11-12) until critics converge (count = passes)        ║
-# ║   │ 11 Critique ×3         idiom / spec / structural fidelity (spread)      ║
-# ║   └ 12 Refine              apply, full oracle per commit, revert red        ║
-# ║   13  Final Review         hard gates + scorecard; CONTINUE or COMPLETE     ║
-# ║   (sheet 13's trigger self-chains; a COMPLETE marker ends the chain)        ║
+# ║     11 Refinement Baseline   metrics + structure map before refining        ║
+# ║     ┌ refine_pass LOOP (12-14) until the critiques judge HEAD (count = 4)   ║
+# ║     │ 12 Critique ×3         idiom / spec / structural fidelity (spread)    ║
+# ║     │ 13 Refine              apply, full oracle per commit, revert red      ║
+# ║     └ 14 Critique currency   cli: a stale critique is re-run next pass      ║
+# ║     15 Caveat gate           cli: harvest, re-prove, weigh; the scorecard   ║
+# ║     16 Final Review          quotes the scorecard; CONTINUE or COMPLETE     ║
+# ║     17 Completion gate       cli: refuses COMPLETE over max_unproven_share; ║
+# ║                             holds the chain trigger                         ║
 # ║                                                                             ║
-# ║  Usage:                                                                     ║
-# ║    1. Copy this score next to the project you are rewriting                 ║
-# ║    2. Set prompt.variables (search [CHANGE THIS]); project_root is the      ║
-# ║       checkout the rewrite edits — the workspace holds only the ledgers     ║
-# ║    3. mzt start && mzt run codebase-rewrite.yaml --var project_root=/abs    ║
-# ║    4. mzt status codebase-rewrite --watch                                   ║
+# ║   Usage:                                                                    ║
+# ║      1. Copy this score next to the project you are rewriting               ║
+# ║      2. Set prompt.variables (search [CHANGE THIS]); project_root is the    ║
+# ║         checkout the rewrite edits — the workspace holds only the ledgers   ║
+# ║      3. mzt start && mzt run codebase-rewrite.yaml --var project_root=/abs  ║
+# ║      4. mzt status codebase-rewrite --watch                                 ║
 # ║                                                                             ║
-# ║  Output (per iteration, in the workspace):                                  ║
-# ║    01-reconnaissance.md   02-coverage.yaml    03-characterization-log.md    ║
-# ║    04-oracle.md           04-differential/    05-rewrite-plan.md            ║
-# ║    06-gate-status.yaml    07-migration-log.md 08-oracle-<tier>.md           ║
-# ║    09-behaviour-gate.md   10-refine-baseline.md                             ║
-# ║    11-critique-<lens>.md  12-refine-log.md    13-final-review.md            ║
+# ║   Output (per iteration, in the workspace):                                 ║
+# ║      01-reconnaissance.md   02-coverage.yaml    03-characterization-log.md  ║
+# ║      04-oracle.md           04-differential/    05-rewrite-plan.md          ║
+# ║      06-gate-status.yaml    07-migration-log.md 08-oracle-<tier>.md         ║
+# ║      09-behaviour-gate.md   10-refine-baseline.md                           ║
+# ║      11-critique-<lens>.md  12-refine-log.md    13-final-review.md          ║
+# ║      source-freeze.json     caveats.yaml        15-caveat-scorecard.md      ║
 # ║                                                                             ║
-# ║  Sheets: 18 per iteration (13 stages; stage 8 ×4, stage 11 ×3)              ║
-# ║  Time: ~2-8 h per iteration | Cost: loop-bounded (cost_limit_usd per loop)  ║
+# ║   Sheets: 22 per iteration (17 stages; stage 9 ×4, stage 12 ×3)             ║
+# ║   Time: ~2-8 h per iteration | Cost: loop-bounded (cost_limit_usd per loop) ║
+# ║                                                                           ║
 # ╚══════════════════════════════════════════════════════════════════════════════╝
 
 name: codebase-rewrite
@@ -98,14 +115,20 @@ movements:
   3:  {name: Characterize,          instrument: workhorse, instrument_config: {timeout_seconds: 2400}}
   4:  {name: Oracle Inventory,      instrument: strong,    instrument_config: {timeout_seconds: 1200}}
   5:  {name: Decomposition,         instrument: strong,    instrument_config: {timeout_seconds: 1200}}
-  6:  {name: Gate,                  instrument: fast,      instrument_config: {timeout_seconds: 300}}
-  7:  {name: Unit Loop,             instrument: workhorse, instrument_config: {timeout_seconds: 2400}}
-  8:  {name: Oracle,                instrument: fast,      instrument_config: {timeout_seconds: 1800}}
-  9:  {name: Behaviour Gate,        instrument: strong,    instrument_config: {timeout_seconds: 900}}
-  10: {name: Refinement Baseline,   instrument: fast,      instrument_config: {timeout_seconds: 900}}
-  11: {name: Critique,              instrument: critic,    instrument_config: {timeout_seconds: 2400}}
-  12: {name: Refine,                instrument: workhorse, instrument_config: {timeout_seconds: 2400}}
-  13: {name: Final Review,          instrument: review,    instrument_config: {timeout_seconds: 1200}}
+  # Deterministic sheets (no model): the ledger helper is the only writer of
+  # a unit's status, the refinement markers, the scorecard and the COMPLETE marker.
+  6:  {name: Ledger,                instrument: cli,       instrument_config: {timeout_seconds: 3600}, instrument_fallbacks: []}
+  7:  {name: Ledger,                instrument: cli,       instrument_config: {timeout_seconds: 3600}, instrument_fallbacks: []}
+  8:  {name: Unit Loop,             instrument: workhorse, instrument_config: {timeout_seconds: 2400}}
+  9:  {name: Oracle,                instrument: fast,      instrument_config: {timeout_seconds: 1800}}
+  10: {name: Behaviour Gate,        instrument: strong,    instrument_config: {timeout_seconds: 900}}
+  11: {name: Refinement Baseline,   instrument: fast,      instrument_config: {timeout_seconds: 900}}
+  12: {name: Critique,              instrument: critic,    instrument_config: {timeout_seconds: 2400}}
+  13: {name: Refine,                instrument: workhorse, instrument_config: {timeout_seconds: 2400}}
+  14: {name: Critique currency,     instrument: cli,       instrument_config: {timeout_seconds: 300}, instrument_fallbacks: []}
+  15: {name: Caveat gate,           instrument: cli,       instrument_config: {timeout_seconds: 3600}, instrument_fallbacks: []}
+  16: {name: Final Review,          instrument: review,    instrument_config: {timeout_seconds: 1200}}
+  17: {name: Completion gate,       instrument: cli,       instrument_config: {timeout_seconds: 7200}, instrument_fallbacks: []}
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # SHEETS AND FLOW
@@ -113,24 +136,28 @@ movements:
 
 sheet:
   size: 1
-  total_items: 13
+  total_items: 17
   fan_out:
-    8: 4    # oracle tiers: unit, integration, functional, differential
-    11: 3   # critics: idiom, spec, structure
+    9: 4    # oracle tiers: unit, integration, functional, differential
+    12: 3   # critics: idiom, spec, structure
   descriptions:
     1: "Map the source, its dependencies and the specification's drops/adds"
     2: "Measure source coverage the way the tests actually reach the code"
     3: "Characterization pass: cover the next under-covered module against the source"
     4: "Classify every test by tier and build the differential input corpus"
     5: "Decompose into units bound to tests and to the source structure they mirror"
-    6: "Gate: PROCEED or CONVERGED"
-    7: "Unit loop: adapt the next unit's tests, then write code to pass them"
-    8: "Run one oracle tier against the rewrite"
-    9: "Behaviour gate: every tier green and target coverage at the floor"
-    10: "Record refinement baseline metrics and the structure map"
-    11: "Critique the rewrite through one lens"
-    12: "Refine: apply the critique, keep only edits the whole oracle passes"
-    13: "Final review: hard gates, scorecard, CONTINUE or COMPLETE"
+    6: "Ledger: freeze the source once and derive every unit's status at HEAD"
+    7: "Ledger before each unit pass: DONE, RED or BLOCKED from the acceptance commands"
+    8: "Unit loop: adapt the first RED unit's tests, then write code to pass them"
+    9: "Run one oracle tier against the rewrite"
+    10: "Behaviour gate: every tier green and target coverage at the floor"
+    11: "Record refinement baseline metrics and the structure map"
+    12: "Critique the rewrite through one lens"
+    13: "Refine: apply the critique, keep only edits the whole oracle passes"
+    14: "Critique currency: a stale critique is re-run by the loop's next pass"
+    15: "Caveat gate: harvest, re-prove and weigh every record into the scorecard"
+    16: "Final review: hard gates, the gate's scorecard, CONTINUE or COMPLETE"
+    17: "Completion gate: COMPLETE is refused above max_unproven_share"
   dependencies:
     2: [1]
     3: [2]
@@ -144,6 +171,10 @@ sheet:
     11: [10]
     12: [11]
     13: [12]
+    14: [13]
+    15: [14]
+    16: [15]
+    17: [16]
 
   loops:
     # Characterization: one under-covered module per pass until the source
@@ -156,39 +187,45 @@ sheet:
       until: 'file("03-coverage-met.txt").exists'
       max_iterations: 8
       cost_limit_usd: 60.0
-    # Behaviour rounds: rewrite, run every tier, gate. The gate reopens the
-    # units its red tests point at, and the next round's unit loop takes only
-    # those. Nested loops restart the inner loop on each outer round.
+    # Behaviour rounds: ledger, unit passes, oracle tiers, gate. The gate
+    # widens the acceptance of the units its red tests point at, so the next
+    # round's unit loop takes only those (their acceptance is red at HEAD).
+    # Nested loops restart the inner loop on each outer round.
     # Measured: a 30-unit plan spent $36 over four unit passes (eight units
     # landed, four left) and ended on a $30 cap; the round cap must cover the
     # unit cap times the rounds it allows, or round 2 ends before its gate.
-    7-9:
+    7-10:
       index: behaviour_round
       until: 'file("09-behaviour-green.txt").exists'
       max_iterations: 3
       cost_limit_usd: 240.0
-    7:
+    7-8:
       index: unit_pass
       until: 'file("07-units-done.txt").exists'
       max_iterations: 12
       cost_limit_usd: 75.0
-    # Refinement: a fixed number of quality passes, ending early when the
-    # critics find nothing worth a pass. `count` with `until` acts as a cap.
+    # Refinement: critics, refiner, currency gate. `count` with `until` acts
+    # as a cap. The currency gate ends the loop when the critiques judge
+    # HEAD's tree; until then each pass re-runs the critics on the new commit,
+    # and the refiner is skipped in the last pass so the critics that ship
+    # judge the commit that ships.
     # Measured: each pass reruns the WHOLE oracle per kept commit; two passes
     # over a 1,240-line C module with ~10 findings each cost $50 (three
     # critics + refiner), so $30 ended the loop before the critics converged.
-    11-12:
+    12-14:
       index: refine_pass
-      until: 'file("12-refine-converged.txt").exists'
-      count: 4
+      until: 'file("14-refine-done.txt").exists'
+      count: '{{ refine_passes }}'
       cost_limit_usd: 100.0
 
-  # Cathedral loop: the review's success submits the next iteration on the
-  # same workspace. A COMPLETE review writes .rewrite-complete, every sheet of
-  # the next iteration skips on it (a skip does not cascade, so each sheet
-  # carries the test), the review is skipped, and no trigger fires.
+  # Cathedral loop: the completion gate's success submits the next iteration
+  # on the same workspace. An accepted COMPLETE writes .rewrite-complete,
+  # every sheet of the next iteration skips on it (a skip does not cascade, so
+  # each sheet carries the test) and no trigger fires. REFUSED-CONTINUE
+  # succeeds and chains; REFUSED-STOP fails the sheet, so the job ends FAILED
+  # with the refusal in its output.
   triggers:
-    13:
+    17:
       on_success:
         - concert:
             score: "codebase-rewrite.yaml"
@@ -205,36 +242,44 @@ sheet:
     4:  {command: 'test -f "{workspace}/.rewrite-complete"', description: "Chain complete", timeout_seconds: 10}
     5:  {command: 'test -f "{workspace}/.rewrite-complete"', description: "Chain complete", timeout_seconds: 10}
     6:  {command: 'test -f "{workspace}/.rewrite-complete"', description: "Chain complete", timeout_seconds: 10}
-    7:
-      command: 'test -f "{workspace}/.rewrite-complete" || grep -q "status: CONVERGED" "{workspace}/06-gate-status.yaml"'
-      description: "Chain complete, or no REAL candidates remain"
-      timeout_seconds: 10
+    7:  {command: 'test -f "{workspace}/.rewrite-complete"', description: "Chain complete", timeout_seconds: 10}
+    # The unit loop ends when the ledger finds no RED unit.
     8:
-      command: 'test -f "{workspace}/.rewrite-complete" || grep -q "status: CONVERGED" "{workspace}/06-gate-status.yaml"'
-      description: "Chain complete, or nothing was rewritten"
+      command: 'test -f "{workspace}/.rewrite-complete" || test -f "{workspace}/07-units-done.txt"'
+      description: "Chain complete, or no unit is RED"
       timeout_seconds: 10
-    9:
-      command: 'test -f "{workspace}/.rewrite-complete" || grep -q "status: CONVERGED" "{workspace}/06-gate-status.yaml"'
-      description: "Chain complete, or nothing was rewritten"
-      timeout_seconds: 10
+    9:  {command: 'test -f "{workspace}/.rewrite-complete"', description: "Chain complete", timeout_seconds: 10}
+    10: {command: 'test -f "{workspace}/.rewrite-complete"', description: "Chain complete", timeout_seconds: 10}
     # Never refine red code: refinement runs only once the behaviour gate
     # wrote its green marker.
-    10:
-      command: 'test -f "{workspace}/.rewrite-complete" || ! test -f "{workspace}/09-behaviour-green.txt"'
-      description: "Chain complete, or behaviour is not green — nothing to refine"
-      timeout_seconds: 10
     11:
       command: 'test -f "{workspace}/.rewrite-complete" || ! test -f "{workspace}/09-behaviour-green.txt"'
-      description: "Chain complete, or behaviour is not green"
+      description: "Chain complete, or behaviour is not green — nothing to refine"
       timeout_seconds: 10
     12:
       command: 'test -f "{workspace}/.rewrite-complete" || ! test -f "{workspace}/09-behaviour-green.txt"'
       description: "Chain complete, or behaviour is not green"
       timeout_seconds: 10
+    # The last pass re-runs the critics only: the currency gate closes the
+    # refiner so the critiques that ship judge the commit that ships.
     13:
-      command: 'test -f "{workspace}/.rewrite-complete"'
-      description: "Chain complete — skip the review, so its trigger never fires"
+      command: 'test -f "{workspace}/.rewrite-complete" || ! test -f "{workspace}/09-behaviour-green.txt" || test -f "{workspace}/14-refine-closed.txt"'
+      description: "Chain complete, behaviour not green, or the refiner is closed for the last pass"
       timeout_seconds: 10
+    14:
+      command: 'test -f "{workspace}/.rewrite-complete" || ! test -f "{workspace}/09-behaviour-green.txt"'
+      description: "Chain complete, or behaviour is not green"
+      timeout_seconds: 10
+    15:
+      command: 'test -f "{workspace}/.rewrite-complete" || ! test -f "{workspace}/09-behaviour-green.txt"'
+      description: "Chain complete, or behaviour is not green"
+      timeout_seconds: 10
+    16: {command: 'test -f "{workspace}/.rewrite-complete"', description: "Chain complete", timeout_seconds: 10}
+    17: {command: 'test -f "{workspace}/.rewrite-complete"', description: "Chain complete — the chain already ended", timeout_seconds: 10}
+
+  # A deterministic sheet has no fallback: each cli movement carries
+  # `instrument_fallbacks: []`, keyed by stage so a renumbering cannot move
+  # it. A model must not reinterpret a command that refused.
 
 # The four oracle tiers and the three critics run side by side.
 parallel:
@@ -249,7 +294,8 @@ cross_sheet:
 workspace_lifecycle:
   archive_on_fresh: true
   max_archives: 10
-  # The COMPLETE marker and the coverage evidence must outlive the archive.
+  # The COMPLETE marker, the frozen denominator, the caveat ledger and the
+  # coverage evidence must outlive the archive.
   preserve_patterns:
     - ".iteration"
     - ".marianne-*"
@@ -258,6 +304,10 @@ workspace_lifecycle:
     - ".worktrees/**"
     - ".rewrite-complete"
     - "04-differential/**"
+    - "caveats.yaml"
+    - "source-freeze.json"
+    - "05-rewrite-plan.md"
+    - "13-final-review.md"
 
 concert:
   enabled: true
@@ -288,6 +338,7 @@ prompt:
     project_root: "[CHANGE THIS: ABSOLUTE path to the project checkout]"
     source_language: "[CHANGE THIS: e.g., Python 3]"
     target_language: "[CHANGE THIS: e.g., Rust, Go, TypeScript]"
+    # Space-separated tracked paths of the source at base_branch.
     source_dir: "src"
     test_dir: "tests"
     # Every command runs from project_root through `bash -c`.
@@ -322,6 +373,24 @@ prompt:
     # the first sheet that commits): characterization tests, rewritten units,
     # refinements. Never an untracked tree.
     rewrite_branch: "rewrite/codebase-rewrite"
+    # The branch the rewrite started from; the first ledger sheet freezes
+    # the source at git merge-base <base_branch> HEAD (or HEAD while the
+    # checkout is still on base_branch).
+    base_branch: "main"
+    # Whole-source contract (assets/rewrite_ledger.py). The first ledger
+    # sheet freezes the source once: `source_coverage_files_command` prints
+    # one `<percent> <path>` line per measured file, `source_coverage_command`
+    # the total (as above); their line-weighted means must agree within one
+    # point. Every source line the oracle leaves out is counted as UNPROVEN.
+    source_coverage_files_command: "[CHANGE THIS: prints <percent> <path> per measured file, e.g. coverage report | awk ...]"
+    # How much of the product may ship unproven (source lines x corpus
+    # inputs x interface elements, combined the pessimistic way). COMPLETE
+    # is REFUSED above it. 0.05 means 95% proven over the WHOLE product;
+    # `coverage_floor` gates behaviour green, not completion.
+    max_unproven_share: 0.05
+    # Passes of the refine loop: the critics run at most this many times,
+    # the refiner one fewer (the last pass re-runs the critics only).
+    refine_passes: 4
     # The target specification. Every analysis stage reads it: a module it
     # drops is not a rewrite candidate; a capability it adds has no source
     # module. Point at a design document when one exists.
@@ -347,6 +416,55 @@ prompt:
     ```
     {% endmacro %}
 
+    {% macro caveats(section) %}
+    End the report with a `{{ section }}` section. Its body is exactly `NONE`,
+    or one fenced `yaml` block of records; the sheet's own check refuses
+    anything else, with file and line. Every limitation this stage finds is a
+    record with its measured share. A limitation stated in prose without a
+    record is refused: a sentence that says skip, excluded, waived, waiver,
+    unreachable, blocked, flaky, nondeterministic, unexpressed, cannot (or
+    can't, or unable to) test, reach, run, measure, drive, cover or express,
+    not configured, missing tool, out of scope, not supported, limitation,
+    caveat, blind spot or weakness must cite a `CV-nnn` that resolves. The
+    word "vacuous" is refused outright. A later stage cites a record by id and
+    never restates it. A module that is merely uncovered needs no record: the
+    gate measures that.
+    ```yaml
+    - id: "CV-001"                   # unique, three digits
+      kind: "unreachable_module"     # one of the seven kinds below
+      stage: {{ stage }}             # this sheet's stage number
+      subject: "src/dev.c"           # a source path, a tool, a tier, a unit id, a behaviour, a corpus input
+      reason: "host_capability"      # one of the reasons its kind allows
+      files: ["src/dev.c"]           # source paths it stands for; ["*"] only for missing_tool; may be []
+      inputs: []                     # corpus input filenames; may be []
+      interface_elements: 0          # an integer >= 0, or null when not known
+      proof_command: "test -e src/dev.c"
+      note: "one sentence"
+    ```
+    | kind | stands for | allowed reasons | must hold |
+    |---|---|---|---|
+    | `unreachable_module` | the source lines of `files` | `host_capability`, `tool_missing` | `files` non-empty, each a source file; they leave the measured set and count as UNPROVEN |
+    | `missing_tool` | the lines of `files` and/or `interface_elements` | `tool_missing` | lines > 0 or interface >= 1 |
+    | `blocked_unit` | the unit's lines and interface elements, from the plan's units block | `host_capability` | `subject` is a unit id whose acceptance is red at HEAD |
+    | `skipped_tier` | `interface_elements` | `not_configured`, `not_applicable`, `tool_missing`, `host_capability` | `subject` is a tier; `not_applicable` needs 0, every other reason at least 1 |
+    | `unexpressed_input` | `interface_elements` | `adapter_limit` | at least 1 |
+    | `flaky_input` | the corpus inputs in `inputs` | `nondeterministic` | `inputs` non-empty, each a corpus input |
+    | `intended_difference` | the waived inputs in `inputs` | `specification` | every line of intended-differences.txt has a record |
+
+    `proof_command` runs from `{{ project_root }}` through `bash -c` and must
+    exit 0 while the limitation holds; the caveat gate re-runs every proof and
+    refuses a record whose proof fails. A cured limitation is closed, never
+    deleted: `- closes: "CV-001"` with `stage`, `proof_command` (exits 0 while
+    the cure holds) and `note`. Count honestly: the caveat gate weighs each
+    record as its share of the whole product, and COMPLETE is refused when
+    the unproven share exceeds `{{ max_unproven_share }}`.
+    {% endmacro %}
+    {% macro judged() %}
+    The FIRST line of the file is `judged_commit: <the 40-character commit you
+    judged>` (`git -C {{ project_root }} rev-parse HEAD`). A critique or review
+    from another commit is re-run by the loop, never trusted.
+    {% endmacro %}
+
     {% if stage == 1 %}
     # Reconnaissance
 
@@ -354,7 +472,9 @@ prompt:
     Source in `{{ project_root }}/{{ source_dir }}`, tests in
     `{{ project_root }}/{{ test_dir }}`. The project is edited in place; this
     workspace holds only ledgers. If `13-final-review.md` exists, this is a
-    later iteration: read it first and plan only what remains.
+    later iteration: read it first, then `caveats.yaml` and
+    `15-caveat-scorecard.md` (which records kept the last COMPLETE from being
+    accepted), and plan only what remains.
 
     The specification below shapes everything: a module it drops is not a
     candidate, a capability it adds has no source module. Name both.
@@ -372,6 +492,11 @@ prompt:
 
     {{ write_to("01-reconnaissance.md") }}
 
+    {{ caveats("## Caveats") }}
+    A module you already know no test on this host can reach (a privilege, a
+    device, a credential) is an `unreachable_module` record here; a tool the
+    host lacks is a `missing_tool` record.
+
     {% elif stage == 2 %}
     # Coverage Baseline
 
@@ -383,6 +508,12 @@ prompt:
     tests pass, the command is not following how the tests reach the code
     (see 01-reconnaissance.md, item 5). Fix the measurement, not the number,
     and say in the report what you changed and why.
+
+    This number is SCOPED coverage: it covers only the files the command
+    measures. The first ledger sheet freezes the measured set against the
+    whole source (`source_coverage_files_command`), and every source line the
+    command leaves out is counted as UNPROVEN. List every file the command
+    does not measure and why.
 
     Then measure per module and list each module below the floor of
     {{ coverage_floor }}% with its uncovered lines.
@@ -398,6 +529,14 @@ prompt:
         percent: 61.0
         uncovered: ["mod.py:40-58", "mod.py:102"]
     ```
+    End the file with a `## Caveats` section written as YAML comments, one
+    `#` per line: the heading `# ## Caveats`, then `# NONE` or the records,
+    each line commented. Every file the command does not measure for a reason
+    the host owns is an `unreachable_module` record whose `files` is that
+    file; the records must account for the whole gap between the measured set
+    and the source, or the caveat gate refuses the partition.
+
+    {{ caveats("## Caveats") }}
 
     {% elif stage == 3 %}
     # Characterization — pass {{ loops.char_pass }}
@@ -422,18 +561,14 @@ prompt:
       and ends short. Exclude it where the coverage command reads its
       configuration (`.coveragerc` omit, `--ignore-filename-regex`, the
       harness script's own exclusion list), commit that change on its own
-      with the reason in the message, and append the module to
-      `{{ workspace }}/03-excluded.yaml` (create it on first use):
-      ```yaml
-      - path: "src/privileged.c"
-        reason: "fanotify_init needs CAP_SYS_ADMIN; the host runs unprivileged"
-        evidence: "logs/03-pass-2-eperm.txt"
-        commit: "<hash of the exclusion commit>"
-      ```
-      The final review audits every entry: an exclusion for convenience is
-      a CONTINUE. A fake at the boundary (a preload shim that answers the
-      privileged call) is preferred when it lets the module run; exclusion
-      is for what no fake can reach.
+      with the reason in the message, and declare an `unreachable_module`
+      record for it in this pass's `### Caveats` (kind, `reason:
+      "host_capability"`, its `files`, and a `proof_command` that shows the
+      exclusion is in force, such as a grep of the configuration). Its lines
+      stay in the denominator as UNPROVEN: the caveat gate weighs them, and
+      COMPLETE is refused above `{{ max_unproven_share }}`. A fake at the
+      boundary (a preload shim that answers the privileged call) is preferred
+      when it lets the module run; exclusion is for what no fake can reach.
 
     {{ branch_setup() }}
     Commit the tests as `test(<module>): characterize — <N> tests`.
@@ -449,21 +584,23 @@ prompt:
     Append to `{{ workspace }}/03-characterization-log.md`:
     `## Pass {{ loops.char_pass }} — <module>`, tests added, coverage before
     → after, the full 40-character commit hash (the gate reads it), behaviours
-    that surprised you.
+    that surprised you. End the pass entry with its own `### Caveats` section
+    (`NONE`, or the records above) before the next `## Pass` heading.
+
+    {{ caveats("### Caveats") }}
 
     {% elif stage == 4 %}
     # Oracle Inventory
 
     Read 01-reconnaissance.md, 02-coverage.yaml and (if present)
-    03-characterization-log.md and 03-excluded.yaml.
+    03-characterization-log.md.
 
     If `{{ workspace }}/03-coverage-met.txt` is absent and 02-coverage.yaml
     says `floor_met: false`, the characterization loop ended on its cost
     cap or pass limit with the floor unmet. The rewrite goes on, but on a
     thinner oracle, and the report must say so: a section
     `## Coverage shortfall` with the latest measured percent, the floor,
-    and each module still under it with its uncovered lines. The final
-    review reads that section.
+    and each module still under it with its uncovered lines.
 
     1. Classify every test into **unit**, **integration** or **functional**.
        For each: how it reaches the code, and whether it can drive the
@@ -486,13 +623,24 @@ prompt:
        bare filename with no scope waives the whole output and is refused.
        `stdout:*` exists for an input whose entire output is redesigned; it
        is counted, and the gate fails when more than a tenth of the corpus
-       uses it. Leave the file empty if nothing is intended.
+       uses it. Leave the file empty if nothing is intended. Every line you
+       write is an `intended_difference` record with that input in `inputs`.
     4. Run each corpus input through `{{ source_run_command }}` now, and
        record that the source accepts the corpus.
 
     {{ write_to("04-oracle.md") }}
     Include the per-test classification table, the corpus size by category,
     and the commands each tier runs.
+
+    {{ caveats("## Caveats") }}
+    Declare here: every tier this run does not execute (a `skipped_tier`
+    record naming the tier and its reason; when no functional command is
+    configured, a `skipped_tier` record with `subject: "functional"` and
+    `reason: "not_configured"` is REQUIRED); every behaviour the differential
+    adapter cannot express as an input (an `unexpressed_input` record with
+    its interface count); every corpus input whose output is nondeterministic
+    (`flaky_input`); every intended difference (`intended_difference`). An
+    oracle voice that reports a tier SKIPPED cites that tier's record.
 
     {% elif stage == 5 %}
     # Decomposition — units bound to tests and to structure
@@ -513,59 +661,68 @@ prompt:
       review; deviate when the specification or a {{ target_language }} idiom
       requires it, and say which.
     - **Tests:** the tests that prove it, by tier, and how each is adapted.
-    - **Acceptance command:** the narrowed command that proves this unit.
+    - **Acceptance command:** the narrowed command that proves this unit. It
+      is the unit's whole proof: the ledger runs it at HEAD and the unit is
+      DONE exactly when it exits 0.
 
     {{ write_to("05-rewrite-plan.md") }}
     Begin with a table: unit, scope, mirrors, tests, acceptance command,
-    status. The status column is the LAST column and holds exactly one bare
-    word: `PENDING`, `PARTIAL`, `BLOCKED` or `DONE` (no bold, no parenthetical;
-    put the iteration or the blocker in the tests column or below the table).
-    The gates read that cell with a regex, so `**PENDING**` or `DONE (iter 1)`
-    counts as no status at all. A unit an earlier iteration finished reads
-    DONE; everything else starts PENDING.
+    status. The status column is the LAST column and is owned by the ledger
+    sheet: leave every cell `PENDING` and never edit it again (no bold, no
+    parenthetical; the ledger rewrites it to DONE, RED or BLOCKED (CV-nnn)).
 
-    {% elif stage == 6 %}
-    # Gate
+    If `05-rewrite-plan.md` already exists from an earlier iteration, keep
+    its unit ids and acceptance commands exactly, and keep the units block:
+    the ledger compares the table with it and refuses a difference.
 
-    Read 05-rewrite-plan.md. Write `{{ workspace }}/06-gate-status.yaml`:
+    After the table, add ONE fenced `yaml` block, parsed by the ledger:
     ```yaml
-    status: PROCEED        # CONVERGED when no unit needs work
-    units_total: 8
-    units_pending: 8
-    gate_reason: "8 units planned"
+    units:
+      - id: "U1"
+        files: ["src/a.py"]
+        interface_elements: 6
+        acceptance: "python -m pytest tests/unit/test_a.py -q"
     ```
-    `units_pending` counts the plan's rows whose status is not DONE.
+    one entry per table row, in the same order, with `id` `U<n>`, the unit's
+    `files` under `{{ source_dir }}`, the count of interface elements it
+    exposes (an integer; `null` only when truly unknown, which makes the
+    interface figure UNKNOWN), and its `acceptance` command verbatim.
 
-    {% elif stage == 7 %}
+    {{ caveats("## Caveats") }}
+
+    {% elif stage == 6 or stage == 7 %}
+    # Ledger sheet: no model. The helper freezes the source once (stage 6),
+    # derives every unit's status from its acceptance command at HEAD and
+    # rewrites the plan's status column. The verdict file is cleared first,
+    # so a run that did not finish leaves no verdict.
+    rm -f "{{ workspace }}/06-ledger-verdict.txt" "{{ workspace }}/07-units-done.txt"
+    python3 "{{ score_dir }}/assets/rewrite_ledger.py" status \
+      --project-root "{{ project_root }}" \
+      --workspace "{{ workspace }}" \
+      --base-branch "{{ base_branch }}" \
+      --source-dir "{{ source_dir }}" \
+      --source-coverage-command {{ source_coverage_command | tojson }} \
+      --source-coverage-files-command {{ source_coverage_files_command | tojson }} \
+      > "{{ workspace }}/06-ledger-output.txt" 2>&1
+    echo "exit=$?" >> "{{ workspace }}/06-ledger-output.txt"
+    grep -E '^GATE: ' "{{ workspace }}/06-ledger-output.txt" | tail -n 1 > "{{ workspace }}/06-ledger-verdict.txt"
+    cat "{{ workspace }}/06-ledger-output.txt"
+    grep -qx -F 'GATE: PASS' "{{ workspace }}/06-ledger-verdict.txt"
+
+    {% elif stage == 8 %}
     # Unit Loop — round {{ loops.behaviour_round }}, pass {{ loops.unit_pass }}
 
-    Take the NEXT unit in `{{ workspace }}/05-rewrite-plan.md` whose status is
-    PENDING or PARTIAL (a later round only has the units the behaviour gate
-    reopened; each names the red test that reopened it). A PARTIAL row is
-    work, not a dead end: finish it or write why it is BLOCKED. Never write
-    "no eligible unit" while a row is PENDING or PARTIAL.
-
-    **0. Reconcile first, all of it.** Run the acceptance command of EVERY
-    PENDING or PARTIAL row at HEAD before writing any code. Each row that is
-    already green (an earlier pass or a sibling unit covered it) becomes DONE
-    with that green tail and the commit that made it so, recorded as
-    `### Red run: not needed, acceptance green at <sha>`. Reconciliation is
-    cheap and a pass is not: a pass that reconciles three rows one at a time
-    spends three dispatches proving what one run of the table would. A row the
-    behaviour gate reopened names the differential input or test that failed;
-    that obligation is part of the row's acceptance from then on, so the old
-    command's green does not reconcile it: run the named input against both
-    binaries (or the named test) and treat a difference as the red run. Then
-    take the FIRST row still red as this pass's unit of new work. Only a red
-    acceptance command earns a rewrite.
+    The ledger (`{{ workspace }}/07-status.tsv`, and the Status column of
+    `{{ workspace }}/05-rewrite-plan.md`) says which unit is next: take the
+    FIRST unit whose status is RED. A later round only has the units the
+    behaviour gate reopened; each names the red test or input that reopened
+    it, in its acceptance command. Only a red acceptance command earns a
+    rewrite. Never write a status, never edit the Status column, never write
+    `07-units-done.txt`: the ledger sheet before the next pass derives them
+    from the commands.
     {% if loops.unit_pass > 1 or loops.behaviour_round > 1 %}
     Read `{{ workspace }}/07-migration-log.md` and never redo a DONE unit.
     {% endif %}
-
-    Clear the loop marker first (it proves THIS pass finished the plan):
-    ```bash
-    rm -f {{ workspace }}/07-units-done.txt
-    ```
 
     **1. Tests first (red).** Adapt the unit's tests so they drive the
     {{ target_language }} code. Run the acceptance command: it must fail for
@@ -576,24 +733,25 @@ prompt:
     specification allows. Apply the specification. Do not widen scope.
 
     **3. Prove and record.** Run the acceptance command once more and keep its
-    tail. Set the unit's status to DONE, or PARTIAL / BLOCKED with the failing
-    test and its message.
+    tail.
 
-    **4. Commit a DONE unit.**
+    **4. Commit.**
     {{ branch_setup() }}
     Message: `rewrite(<unit>): <name> — {{ target_language }}, <N> tests green`.
 
-    **5. Marker, only when every row reads DONE or BLOCKED:**
-    ```bash
-    date -u +"units done %FT%TZ" > {{ workspace }}/07-units-done.txt
-    ```
-
     Append to `{{ workspace }}/07-migration-log.md`:
     `## Round {{ loops.behaviour_round }} pass {{ loops.unit_pass }} — <unit>`,
-    with `### Red run`, `### Green run` (command tails), the commit, and
-    `### Status: DONE | PARTIAL | BLOCKED (<blocker>)`.
+    with `### Red run`, `### Green run` (command tails) and the commit. End
+    the entry with `### Caveats`: `NONE`, or a `blocked_unit` record for this
+    unit when its acceptance stays red for a host capability the venue lacks
+    (a kernel API, a privilege, a device) with the proof command that shows
+    it. A blocked unit keeps its share of the product as UNPROVEN: the caveat
+    gate weighs its files and interface elements, and COMPLETE is refused
+    above `{{ max_unproven_share }}`. Convenience is never a reason.
 
-    {% elif stage == 8 %}
+    {{ caveats("### Caveats") }}
+
+    {% elif stage == 9 %}
     {% set tier = oracle_tiers[instance - 1] %}
     # Oracle — {{ tier }} tier (round {{ loops.behaviour_round }})
 
@@ -614,8 +772,10 @@ prompt:
     cd {{ project_root }} && bash -c {{ functional_test_command | tojson }}
     ```
     {% else %}
-    No functional command is configured. Write **Results:** SKIPPED and say
-    which black-box surface the project would need tested.
+    No functional command is configured. Write **Results:** SKIPPED, cite the
+    `skipped_tier` record that 04-oracle.md declared for the functional tier
+    (`CV-nnn`) next to that result, and say which black-box surface the
+    project would need tested.
     {% endif %}
     {% else %}
     Feed every file in `{{ workspace }}/04-differential/inputs/` on stdin to
@@ -640,13 +800,16 @@ prompt:
     {% endif %}
 
     Write `{{ workspace }}/08-oracle-{{ instance }}.md`:
+    {{ judged() }}
     - `**Tier:** {{ tier }}`
     - `**Results:** PASS`, `FAIL` or `SKIPPED`
     - counts (run, passed, failed, skipped; or inputs, agreed, differed)
     - every failure with the test or input, the message, and the unit in
       05-rewrite-plan.md it implicates
 
-    {% elif stage == 9 %}
+    {{ caveats("## Caveats") }}
+
+    {% elif stage == 10 %}
     # Behaviour Gate — round {{ loops.behaviour_round }}
 
     Read the four `{{ workspace }}/08-oracle-*.md` reports and measure the
@@ -657,12 +820,10 @@ prompt:
 
     **Green** means: every tier PASS (functional may be SKIPPED only when no
     functional command is configured), target coverage ≥
-    {{ coverage_floor }}%, and no row of 05-rewrite-plan.md still PENDING or
-    PARTIAL (a green oracle over an unfinished plan is a round that ran out
-    of passes, not a finished rewrite; the next round's unit loop takes the
-    rest). A remaining row whose acceptance command is green at HEAD is
-    reconciled to DONE here, with the commit named. Then write the marker (it
-    ends the behaviour loop):
+    {{ coverage_floor }}%, and no unit RED in
+    `{{ workspace }}/07-status.tsv`. A green oracle over RED units is a round
+    that ran out of passes, not a finished rewrite; the next round's unit
+    loop takes the rest. Then write the marker (it ends the behaviour loop):
     ```bash
     echo "behaviour green: round {{ loops.behaviour_round }}, coverage <percent>" > {{ workspace }}/09-behaviour-green.txt
     ```
@@ -672,29 +833,35 @@ prompt:
     `04-differential/intended-differences.txt`, decide each one here with
     the specification rule and the observed difference side by side: the
     scope must name exactly the lines the rule changes and nothing else.
-    Record every waiver you admit or refuse in this gate file. A waiver
-    whose scope is wider than its rule is refused, and the input stays a
-    failure against the unit that owns it.
+    Record every waiver you admit or refuse in this gate file, and add an
+    `intended_difference` record for each one you admit. A waiver whose
+    scope is wider than its rule is refused, and the input stays a failure
+    against the unit that owns it.
 
-    **Not green:** for each failure, find the unit it implicates and set that
-    unit back to PENDING in 05-rewrite-plan.md with the failing test or input
-    named, AND widen that unit's acceptance in the same edit: append the
-    failing input (or the new red test the unit must add) to its Acceptance
-    command cell. A reopened row whose acceptance is still the old command is
-    the spin: the next unit pass reconciles it green without a code change,
-    this gate fails on the same inputs, and the evidence is lost. BLOCKED is
-    only for a named host capability the venue lacks (a kernel API, a
-    privilege, a device), with the evidence in the row; "reopened before" is
-    never a reason. A unit that fails a second round with its acceptance
-    widened is reopened again, and the gate says which inputs survived the
-    fix. Coverage below the floor reopens the units whose code is uncovered,
-    with "write tests for <lines>".
+    **Not green:** for each failure, find the unit it implicates and widen
+    that unit's acceptance in the units block of 05-rewrite-plan.md in the
+    same edit: append the failing input (or the new red test the unit must
+    add) to its `acceptance`. The ledger then derives the unit RED again,
+    with no status written by hand. A reopened unit whose acceptance is
+    still the old command is the spin: the next ledger run derives it DONE
+    without a code change, this gate fails on the same inputs, and the
+    evidence is lost. BLOCKED is never a word you write: a unit that fails
+    for a named host capability the venue lacks (a kernel API, a privilege,
+    a device) gets a `blocked_unit` record here, with its proof; "reopened
+    before" is never a reason. A unit that fails a second round with its
+    acceptance widened is reopened again, and the gate says which inputs
+    survived the fix. Coverage below the floor reopens the units whose code
+    is uncovered, with "write tests for <lines>".
 
     {{ write_to("09-behaviour-gate.md") }}
+    {{ judged() }}
     Include `**Verdict:** GREEN` or `**Verdict:** RED`, the per-tier table,
-    target coverage, and the units reopened or blocked.
+    target coverage, and the units reopened, with the test or input each
+    owes.
 
-    {% elif stage == 10 %}
+    {{ caveats("## Caveats") }}
+
+    {% elif stage == 11 %}
     # Refinement Baseline
 
     Behaviour is green. Before any refinement, record where the code stands:
@@ -706,7 +873,9 @@ prompt:
     {{ write_to("10-refine-baseline.md") }}
     Start the file with `baseline_commit: <full sha>` on its own line.
 
-    {% elif stage == 11 %}
+    {{ caveats("## Caveats") }}
+
+    {% elif stage == 12 %}
     {% set lens = critic_lenses[instance - 1] %}
     # Critique — {{ lens }} (refine pass {{ loops.refine_pass }})
 
@@ -747,10 +916,13 @@ prompt:
     citation to one real file and refuses a bare or ambiguous name. If
     nothing is worth changing, write `NO FINDINGS` and why.
 
-    Write `{{ workspace }}/11-critique-{{ instance }}.md` starting with
-    `**Lens:** {{ lens }}`.
+    Write `{{ workspace }}/11-critique-{{ instance }}.md`: the first line
+    `judged_commit: <40 hex>`, then `**Lens:** {{ lens }}`. Work on the tree
+    you stamp: do not edit the project.
 
-    {% elif stage == 12 %}
+    {{ caveats("## Caveats") }}
+
+    {% elif stage == 13 %}
     # Refine — pass {{ loops.refine_pass }}
 
     Read the three `{{ workspace }}/11-critique-*.md` files. Merge them and
@@ -763,63 +935,139 @@ prompt:
     ```bash
     cd {{ project_root }} && bash -c {{ test_command | tojson }} && bash -c {{ integration_test_command | tojson }}
     ```
-    plus the functional command if configured, and the stage-8 differential
+    plus the functional command if configured, and the stage-9 differential
     loop. Anything red: rerun the red tier ONCE on the same commit and, if
     it is red again, `git revert --no-edit HEAD` and record why. A tier that
-    is red once and green on the rerun is a venue flake: keep the commit,
-    record the flake with the input or test that flickered, and name it in
-    the final review; a flake that recurs across commits is a harness
+    is red once and green on the rerun is a venue flake: keep the commit and
+    declare the input or test that flickered as a `flaky_input` record in
+    this pass's `### Caveats` (a flaky input counts against the proven share
+    until it is closed); a flake that recurs across commits is a harness
     defect to fix on its own commit before refining further. Every commit
     you leave on the branch is green on every tier.
 
-    If all three critics wrote NO FINDINGS, or every finding was dropped or
-    reverted, write the marker (it ends the refinement loop):
-    ```bash
-    echo "refinement converged at pass {{ loops.refine_pass }}" > {{ workspace }}/12-refine-converged.txt
-    ```
+    Do NOT write `14-refine-done.txt` or `14-refine-closed.txt`: the currency
+    gate after this pass owns both. Commit every change: a tree left dirty
+    counts as not judged.
 
     Append to `{{ workspace }}/12-refine-log.md`:
     `## Pass {{ loops.refine_pass }}`, with a table of finding, lens,
-    `Kept <sha>` / `Reverted (<failing tier>)` / `Dropped (<reason>)`.
+    `Kept <sha>` / `Reverted (<failing tier>)` / `Dropped (<reason>)`. End
+    the entry with its own `### Caveats` section.
 
-    {% elif stage == 13 %}
+    {{ caveats("### Caveats") }}
+
+    {% elif stage == 14 %}
+    # Critique currency: no model. Compares each critique's judged tree with
+    # HEAD's. Current: the loop ends. Stale: the next pass re-runs the
+    # critics (the refiner is closed in the last pass). The verdict file is
+    # cleared first, so a run that did not finish leaves no verdict.
+    rm -f "{{ workspace }}/14-currency-verdict.txt"
+    python3 "{{ score_dir }}/assets/rewrite_ledger.py" currency \
+      --project-root "{{ project_root }}" \
+      --workspace "{{ workspace }}" \
+      --pass {{ loops.refine_pass }} \
+      --cap {{ refine_passes }} \
+      > "{{ workspace }}/14-currency-output.txt" 2>&1
+    echo "exit=$?" >> "{{ workspace }}/14-currency-output.txt"
+    grep -E '^GATE: ' "{{ workspace }}/14-currency-output.txt" | tail -n 1 > "{{ workspace }}/14-currency-verdict.txt"
+    cat "{{ workspace }}/14-currency-output.txt"
+    grep -qxE 'GATE: (PASS|REFUSED)' "{{ workspace }}/14-currency-verdict.txt"
+
+    {% elif stage == 15 %}
+    # Caveat gate: no model. Harvests every report's Caveats sections, re-proves
+    # every record at HEAD, checks the measured set against the whole source,
+    # and computes the whole-product figures into caveats.yaml and the
+    # scorecard. The verdict file is cleared first.
+    rm -f "{{ workspace }}/15-caveats-verdict.txt"
+    python3 "{{ score_dir }}/assets/rewrite_ledger.py" caveats \
+      --project-root "{{ project_root }}" \
+      --workspace "{{ workspace }}" \
+      --max-unproven-share {{ max_unproven_share }} \
+      > "{{ workspace }}/15-caveats-output.txt" 2>&1
+    echo "exit=$?" >> "{{ workspace }}/15-caveats-output.txt"
+    grep -E '^GATE: ' "{{ workspace }}/15-caveats-output.txt" | tail -n 1 > "{{ workspace }}/15-caveats-verdict.txt"
+    cat "{{ workspace }}/15-caveats-output.txt"
+    grep -qxE 'GATE: (PASS|REFUSED)' "{{ workspace }}/15-caveats-verdict.txt"
+
+    {% elif stage == 16 %}
     # Final Review
 
-    Read every ledger in `{{ workspace }}`.
+    Read every ledger in `{{ workspace }}`, starting with
+    `15-caveat-scorecard.md`: its block between `<!-- scorecard:begin -->` and
+    `<!-- scorecard:end -->` is the whole-product arithmetic, and this review
+    quotes it byte for byte.
 
     **Hard gates** (any one failing means CONTINUE):
-    - `09-behaviour-green.txt` exists, or 06-gate-status.yaml says CONVERGED
+    - `09-behaviour-green.txt` exists
     - target coverage ≥ {{ coverage_floor }}%
     - every specification rule met (11-critique-2.md)
-    - no unit PENDING or PARTIAL; BLOCKED only when the host cannot supply
-      what it needs (a privilege, a device, a credential) — list each under
-      **Blocked remainder**
-    - every entry of 03-excluded.yaml (if present) names something the host
-      cannot supply, with its evidence file present; an exclusion for
-      convenience fails this gate
+    - no unit RED in `07-status.tsv`; every `BLOCKED (CV-nnn)` unit is listed
+      under **Blocked remainder** with its share from the scorecard
+    - the caveat gate's verdict is `GATE: PASS` and the critique currency
+      gate's verdict is `GATE: PASS` (both in their `*-verdict.txt` files)
     - a `## Coverage shortfall` in 04-oracle.md is reported under
-      **Oracle shortfall** with the modules it left thin; it does not fail
-      the gate by itself, but the behavioural-equivalence score is capped
-      at the measured source coverage percent
+      **Oracle shortfall** with the modules it left thin
+    - every open record in `caveats.yaml` is listed under **Open caveats**
+      by id, kind and share
 
     **Scorecard** (reported every iteration; weights sum to 100):
 
     | Dimension | Weight | Evidence |
     |---|---|---|
-    | Behavioural equivalence | 40 | differential agreement, all tiers |
+    | Behavioural equivalence | 40 | the caveat gate's figure, not a judgement |
+    | Interface fidelity | 20 | the units' interface elements, the oracle tiers |
+    | Code quality | 20 | the idiom critic, lint before/after |
     | Specification conformance | 20 | the spec critic's table |
-    | Idiom and simplicity | 20 | the idiom critic, lint before/after |
-    | Structural fidelity | 20 | the structure critic's 0-100 score |
 
-    Structural fidelity is a reward: losing it to follow the specification or
-    a {{ target_language }} idiom costs those points and nothing else.
+    Behavioural equivalence is the scorecard block's `behavioural_equivalence`
+    value, out of 40. Do not cap it, raise it or recompute it: the completion
+    gate compares your row with its own figure. Structural fidelity is a
+    reward: losing it to follow the specification or a {{ target_language }}
+    idiom costs those points and nothing else, and is reported under Interface
+    fidelity. `max_unproven_share` is `{{ max_unproven_share }}`: a COMPLETE
+    whose unproven share is above it is REFUSED whatever this review says.
 
     {{ write_to("13-final-review.md") }}
-    Include the gate table, the scorecard with the total, what the refinement
-    passes kept, and the decision **CONTINUE** or **COMPLETE** on its own line.
+    {{ judged() }}
+    Include the hard-gate table; what the refinement passes kept; and the
+    decision on its own line as `**Decision:** CONTINUE` or
+    `**Decision:** COMPLETE`. Then, exactly in this form:
+    - the scorecard block copied byte for byte from
+      `15-caveat-scorecard.md`, from its `<!-- scorecard:begin -->` line to
+      its `<!-- scorecard:end -->` line, changing nothing;
+    - your scores as ONE two-column table, a bare number in the second cell:
+      `| Dimension | Score |` with the rows `Behavioural equivalence` (the
+      block's figure, out of 40), `Interface fidelity`, `Code quality`,
+      `Specification conformance` (out of 20 each) and `Total` (their sum).
+      No third column and no other table row may start with one of those
+      names: the completion gate reads this table.
+    Do NOT touch `.rewrite-complete` and do not submit anything: the
+    completion gate owns the chain.
 
-    If and only if the decision is COMPLETE:
-    `touch "{{ workspace }}/.rewrite-complete"` (it ends the chain).
+    {{ caveats("## Caveats") }}
+
+    {% elif stage == 17 %}
+    {% set diff_command = "cd " ~ (project_root | tojson) ~ " && python3 " ~ ((score_dir ~ "/assets/differential_compare.py") | tojson) ~ " --inputs " ~ ((workspace ~ "/04-differential/inputs") | tojson) ~ " --waivers " ~ ((workspace ~ "/04-differential/intended-differences.txt") | tojson) ~ " --source " ~ (source_run_command | tojson) ~ " --target " ~ (target_run_command | tojson) %}
+    # Completion gate: no model, and the only writer of .rewrite-complete.
+    # Recomputes the figures, checks the review's quote and rows against them,
+    # re-runs every tier at HEAD, and refuses COMPLETE above
+    # max_unproven_share. PASS and REFUSED-CONTINUE succeed (the chain goes
+    # on); REFUSED-STOP fails this sheet, so no trigger fires. The verdict
+    # file is cleared first.
+    rm -f "{{ workspace }}/17-completion-verdict.txt"
+    python3 "{{ score_dir }}/assets/rewrite_ledger.py" complete \
+      --project-root "{{ project_root }}" \
+      --workspace "{{ workspace }}" \
+      --max-unproven-share {{ max_unproven_share }} \
+      --unit-test-command {{ test_command | tojson }} \
+      --integration-test-command {{ integration_test_command | tojson }} \
+      {% if functional_test_command %}--functional-test-command {{ functional_test_command | tojson }} {% endif %}\
+      --differential-command {{ diff_command | tojson }} \
+      > "{{ workspace }}/17-completion-output.txt" 2>&1
+    echo "exit=$?" >> "{{ workspace }}/17-completion-output.txt"
+    grep -E '^GATE: ' "{{ workspace }}/17-completion-output.txt" | tail -n 1 > "{{ workspace }}/17-completion-verdict.txt"
+    cat "{{ workspace }}/17-completion-output.txt"
+    grep -qxE 'GATE: (PASS|REFUSED-CONTINUE)' "{{ workspace }}/17-completion-verdict.txt"
     {% endif %}
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -831,11 +1079,39 @@ prompt:
 # ═══════════════════════════════════════════════════════════════════════════════
 
 validations:
+  # Every agent report is validated on the sheet that wrote it, by the same
+  # parser the gates use (assets/rewrite_ledger.py check): a `## Caveats`
+  # section, well-formed records, every limitation sentence tied to a record,
+  # and a `judged_commit` stamp where the report is a judgement. A
+  # deterministic sheet's validation reads the verdict line the helper wrote
+  # after clearing it, so a run that did not finish leaves no verdict.
+  #
+  # Record format (one list item per record, in a ```yaml fence):
+  #   - id: "CV-001"
+  #     kind: "unreachable_module"   # unreachable_module | missing_tool |
+  #     ...                         # blocked_unit | skipped_tier |
+  #                                 # unexpressed_input | flaky_input |
+  #                                 # intended_difference
+  #     stage: 3                    # the declaring stage's number
+  #     subject: "src/dev.c"        # what it stands for
+  #     reason: "host_capability"   # from the closed list of its kind
+  #     files: ["src/dev.c"]        # source paths; [] when none
+  #     inputs: []                  # corpus inputs; [] when none
+  #     interface_elements: 0       # integer, or null when not known
+  #     proof_command: "..."        # exits 0 while the limitation holds
+  #     note: "..."
+  # A closure is `- closes: "CV-001"` with stage, proof_command and note.
+
   # ── 1 Reconnaissance ───────────────────────────────────────────────────
   - type: command_succeeds
     command: 'test $(wc -w < "{workspace}/01-reconnaissance.md") -ge 250'
     condition: "stage == 1"
     description: "Reconnaissance is substantive (250+ words)"
+  - type: command_succeeds
+    command: 'python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/01-reconnaissance.md" --stage 1 --workspace "{workspace}" --project-root {project_root}'
+    condition: "stage == 1"
+    timeout_seconds: 120
+    description: "The reconnaissance ends with a well-formed Caveats section and ties every limitation sentence to a record"
 
   # ── 2 Coverage baseline: the recorded percent is what the command prints ──
   - type: command_succeeds
@@ -859,6 +1135,11 @@ validations:
     stage: 2
     timeout_seconds: 1800
     description: "Recorded source coverage matches the coverage command within 1 point"
+  - type: command_succeeds
+    command: 'python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/02-coverage.yaml" --stage 2 --workspace "{workspace}" --project-root {project_root}'
+    condition: "stage == 2"
+    timeout_seconds: 120
+    description: "The coverage record carries a commented Caveats section: every file the command leaves unmeasured for a host reason is a record"
 
   # ── 3 Characterization: tests pass against the SOURCE; marker is honest ──
   # THIS pass's commit, not any earlier iteration's: the branch persists across
@@ -886,23 +1167,11 @@ validations:
     stage: 2
     timeout_seconds: 1800
     description: "The coverage-met marker is written only when the source really meets the floor"
-
   - type: command_succeeds
-    command: |
-      f="{workspace}/03-excluded.yaml"; test -f "$f" || exit 0
-      python3 - "$f" {project_root} <<'PY'
-      import os, sys, yaml
-      rows = yaml.safe_load(open(sys.argv[1])) or []
-      assert isinstance(rows, list) and rows, "03-excluded.yaml must be a non-empty list"
-      for r in rows:
-          for k in ("path", "reason", "evidence", "commit"):
-              assert str(r.get(k, "")).strip(), f"exclusion missing {k!r}: {r}"
-          assert os.path.exists(os.path.join(sys.argv[2], r["path"])), f"excluded path not in project: {r['path']}"
-      PY
+    command: 'python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/03-characterization-log.md" --stage 3 --workspace "{workspace}" --project-root {project_root}'
     condition: "stage == 3"
-    stage: 3
-    timeout_seconds: 30
-    description: "Every excluded module names its path, reason, evidence and the commit that excluded it"
+    timeout_seconds: 120
+    description: "Every pass entry ends with a Caveats section; a module excluded from measurement is an unreachable_module record, never a silent omission"
 
   # ── 4 Oracle inventory: a corpus exists and the source accepts it ───────
   - type: command_succeeds
@@ -925,8 +1194,15 @@ validations:
     condition: "stage == 4"
     stage: 2
     description: "Every test tier is classified"
+  - type: command_succeeds
+    command: |
+      req=""; [ -z {functional_test_command} ] && req="--require skipped_tier:functional"
+      python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/04-oracle.md" --stage 4 --workspace "{workspace}" --project-root {project_root} $req
+    condition: "stage == 4"
+    timeout_seconds: 120
+    description: "The oracle inventory declares its caveats as records; a tier with no command configured needs a skipped_tier record"
 
-  # ── 5 Decomposition ─────────────────────────────────────────────────────
+  # ── 5 Decomposition: every unit is bound to an acceptance command ───────
   - type: command_succeeds
     command: |
       python3 - "{workspace}/05-rewrite-plan.md" <<'PY'
@@ -936,52 +1212,68 @@ validations:
           assert re.search(need, t, re.I), f"plan never names {need!r}"
       rows = [l for l in t.splitlines() if re.match(r"^\|\s*U\d+", l)]
       assert rows, "no unit rows (a unit row starts with `| U<n>`)"
-      bad = [l for l in rows if not re.search(r"\|\s*(PENDING|PARTIAL|BLOCKED|DONE)\s*\|\s*$", l)]
-      assert not bad, "status cell must be one bare word (PENDING/PARTIAL/BLOCKED/DONE), got: " + bad[0][-60:]
-      assert any(re.search(r"\|\s*PENDING\s*\|\s*$", l) for l in rows), "no PENDING unit rows"
+      widths = {l.count("|") for l in rows}
+      assert len(widths) == 1, "unit rows differ in cell count"
+      assert all(re.search(r"\|\s*(PENDING|DONE|RED|BLOCKED( \(CV-\d+\))?)\s*\|\s*$", l) for l in rows), "status cell must be PENDING or a ledger-written word"
+      blocks = re.findall(r"^[ \t]*```(?:yaml|yml)[ \t]*\n(.*?)^[ \t]*```[ \t]*$", t, re.S | re.M)
+      assert blocks, "no units block (one ```yaml fence with `units:`)"
+      import yaml
+      units = (yaml.safe_load(blocks[0]) or {}).get("units")
+      assert isinstance(units, list) and units, "the units block must hold a non-empty `units:` list"
+      ids = []
+      for u in units:
+          assert isinstance(u, dict) and set(u) == {"id", "files", "interface_elements", "acceptance"}, f"unit keys must be id, files, interface_elements, acceptance: {u}"
+          assert isinstance(u["id"], str) and re.fullmatch(r"U\d+", u["id"]), f"unit id must be U<n>: {u['id']}"
+          assert isinstance(u["files"], list) and all(isinstance(f, str) for f in u["files"]), f"{u['id']}: files must be a list of paths"
+          assert u["interface_elements"] is None or (isinstance(u["interface_elements"], int) and u["interface_elements"] >= 0), f"{u['id']}: interface_elements must be an integer or null"
+          assert isinstance(u["acceptance"], str) and u["acceptance"].strip(), f"{u['id']}: acceptance command missing"
+          ids.append(u["id"])
+      table = [re.match(r"^\|\s*(U\d+)", l).group(1) for l in rows]
+      assert ids == table, f"units block and table rows disagree: {ids} vs {table}"
       PY
     condition: "stage == 5"
-    timeout_seconds: 30
-    description: "Every unit names its interface, mirror and acceptance command"
-
-  # ── 6 Gate: the count agrees with the plan ──────────────────────────────
+    timeout_seconds: 60
+    description: "Every unit names its interface, mirror and acceptance command; the units block matches the table row for row"
   - type: command_succeeds
-    command: |
-      python3 - "{workspace}/06-gate-status.yaml" "{workspace}/05-rewrite-plan.md" <<'PY'
-      import re, sys, yaml
-      g = yaml.safe_load(open(sys.argv[1]))
-      rows = re.findall(r"^\|.*\|\s*(PENDING|PARTIAL|BLOCKED|DONE)\s*\|\s*$", open(sys.argv[2]).read(), re.M)
-      pending = sum(1 for r in rows if r != "DONE")
-      assert g["status"] in ("PROCEED", "CONVERGED")
-      assert g["units_pending"] == pending, f"gate says {g['units_pending']}, plan has {pending}"
-      assert (g["status"] == "CONVERGED") == (pending == 0), "status disagrees with the pending count"
-      PY
-    condition: "stage == 6"
-    timeout_seconds: 30
-    description: "Gate decision agrees with the plan's pending units"
+    command: 'python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/05-rewrite-plan.md" --stage 5 --workspace "{workspace}" --project-root {project_root}'
+    condition: "stage == 5"
+    timeout_seconds: 120
+    description: "The plan ends with a well-formed Caveats section"
 
-  # ── 7 Unit loop ─────────────────────────────────────────────────────────
+  # ── 6, 7 Ledger (cli): a unit is DONE only because its command said so ──
+  - type: command_succeeds
+    command: 'grep -qx -F "GATE: PASS" "{workspace}/06-ledger-verdict.txt" && test -s "{workspace}/07-status.tsv"'
+    condition: "stage == 6"
+    timeout_seconds: 10
+    description: "The ledger ran to a verdict: the source was frozen and every unit's status was derived from its acceptance command at HEAD"
+  - type: command_succeeds
+    command: 'grep -qx -F "GATE: PASS" "{workspace}/06-ledger-verdict.txt" && test -s "{workspace}/07-status.tsv"'
+    condition: "stage == 7"
+    timeout_seconds: 10
+    description: "The ledger re-derived every unit's status at HEAD before this unit pass"
+
+  # ── 8 Unit loop ─────────────────────────────────────────────────────────
   - type: content_regex
     path: "{workspace}/07-migration-log.md"
-    pattern: "### Red run[\\s\\S]*### Status: (DONE|PARTIAL|BLOCKED)"
-    condition: "stage == 7"
+    pattern: "### Red run[\\s\\S]*### Green run"
+    condition: "stage == 8"
     stage: 1
-    description: "Each pass ran its tests red before writing code and recorded a status"
+    description: "The pass ran its tests red before writing code and recorded the green run"
   - type: command_succeeds
-    command: 'if grep -qE "### Status: DONE" "{workspace}/07-migration-log.md"; then cd {project_root} && git log --oneline {rewrite_branch} 2>/dev/null | grep -qE "^[0-9a-f]+ rewrite\("; fi'
-    condition: "stage == 7"
-    stage: 2
-    description: "A DONE unit is a rewrite(<unit>) commit on the rewrite branch"
+    command: 'python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/07-migration-log.md" --stage 8 --workspace "{workspace}" --project-root {project_root}'
+    condition: "stage == 8"
+    timeout_seconds: 120
+    description: "Every pass entry ends with a Caveats section; a unit the host cannot turn green is a blocked_unit record"
 
-  # ── 8 Oracle: each voice's verdict matches its tier's real exit ─────────
+  # ── 9 Oracle: each voice's verdict matches its tier's real exit ─────────
   - type: command_succeeds
     command: 'if grep -qE "\*\*Results:\*\*\s*PASS" "{workspace}/08-oracle-1.md"; then cd {project_root} && bash -c {test_command}; else cd {project_root} && ! bash -c {test_command}; fi'
-    condition: "stage == 8 and instance == 1"
+    condition: "stage == 9 and instance == 1"
     timeout_seconds: 1800
     description: "Unit verdict matches the unit command's exit"
   - type: command_succeeds
     command: 'if grep -qE "\*\*Results:\*\*\s*PASS" "{workspace}/08-oracle-2.md"; then cd {project_root} && bash -c {integration_test_command}; else cd {project_root} && ! bash -c {integration_test_command}; fi'
-    condition: "stage == 8 and instance == 2"
+    condition: "stage == 9 and instance == 2"
     timeout_seconds: 1800
     description: "Integration verdict matches the integration command's exit"
   - type: command_succeeds
@@ -990,7 +1282,7 @@ validations:
       if [ -z {functional_test_command} ]; then grep -qE "\*\*Results:\*\*\s*SKIPPED" "$f"
       elif grep -qE "\*\*Results:\*\*\s*PASS" "$f"; then cd {project_root} && bash -c {functional_test_command}
       else cd {project_root} && ! bash -c {functional_test_command}; fi
-    condition: "stage == 8 and instance == 3"
+    condition: "stage == 9 and instance == 3"
     timeout_seconds: 1800
     description: "Functional verdict matches the functional command (SKIPPED only when none is set)"
   - type: command_succeeds
@@ -999,11 +1291,16 @@ validations:
       python3 {score_dir}/assets/differential_compare.py --inputs {workspace}/04-differential/inputs --waivers {workspace}/04-differential/intended-differences.txt --source {source_run_command} --target {target_run_command} > /dev/null
       rc=$?
       if grep -qE "\*\*Results:\*\*\s*PASS" "{workspace}/08-oracle-4.md"; then [ "$rc" -eq 0 ]; else [ "$rc" -ne 0 ]; fi
-    condition: "stage == 8 and instance == 4"
+    condition: "stage == 9 and instance == 4"
     timeout_seconds: 1800
     description: "Differential verdict matches a real source/target comparison of the corpus"
+  - type: command_succeeds
+    command: 'python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/08-oracle-{instance}.md" --stage 9 --workspace "{workspace}" --project-root {project_root} --stamp'
+    condition: "stage == 9"
+    timeout_seconds: 120
+    description: "Each oracle report is stamped with the commit it judged and declares its caveats as records"
 
-  # ── 9 Behaviour gate: GREEN only when it is ─────────────────────────────
+  # ── 10 Behaviour gate: GREEN only when it is ────────────────────────────
   - type: command_succeeds
     command: |
       # The gate file must exist and carry a verdict before either branch: an
@@ -1015,23 +1312,33 @@ validations:
         test -f "{workspace}/09-behaviour-green.txt" \
         && for i in 1 2 4; do grep -qE "\*\*Results:\*\*\s*PASS" "{workspace}/08-oracle-$i.md" || exit 1; done \
         && grep -qE "\*\*Results:\*\*\s*(PASS|SKIPPED)" "{workspace}/08-oracle-3.md" \
-        && ! grep -qE "\|\s*(PENDING|PARTIAL)\s*\|\s*$" "{workspace}/05-rewrite-plan.md" \
+        && ! grep -q $'\tRED\t' "{workspace}/07-status.tsv" \
         && cd {project_root} && got=$(bash -c {target_coverage_command} 2>/dev/null | tail -1 | tr -dc '0-9.') \
         && python3 -c "import sys; sys.exit(float(sys.argv[1]) < float(sys.argv[2]))" "$got" {coverage_floor}
       else
         ! test -f "{workspace}/09-behaviour-green.txt"
       fi
-    condition: "stage == 9"
+    condition: "stage == 10"
     timeout_seconds: 1800
-    description: "GREEN means every tier passed, target coverage meets the floor and no plan row is PENDING or PARTIAL; RED leaves no marker"
+    description: "GREEN means every tier passed, target coverage meets the floor and the ledger derives no unit RED; RED leaves no marker"
+  - type: command_succeeds
+    command: 'python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/09-behaviour-gate.md" --stage 10 --workspace "{workspace}" --project-root {project_root} --stamp'
+    condition: "stage == 10"
+    timeout_seconds: 120
+    description: "The behaviour gate is stamped with the commit it judged; a blocked unit is a record with its share"
 
-  # ── 10 Refinement baseline ──────────────────────────────────────────────
+  # ── 11 Refinement baseline ──────────────────────────────────────────────
   - type: command_succeeds
     command: 'sha=$(sed -n "s/^baseline_commit: *\([0-9a-f]\{40\}\).*/\1/p" "{workspace}/10-refine-baseline.md" | head -1) && test -n "$sha" && cd {project_root} && test "$(git cat-file -t "$sha")" = commit'
-    condition: "stage == 10"
+    condition: "stage == 11"
     description: "Baseline names a real commit"
+  - type: command_succeeds
+    command: 'python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/10-refine-baseline.md" --stage 11 --workspace "{workspace}" --project-root {project_root}'
+    condition: "stage == 11"
+    timeout_seconds: 120
+    description: "The baseline ends with a well-formed Caveats section"
 
-  # ── 11 Critique: findings point at real code ────────────────────────────
+  # ── 12 Critique: findings point at real code; the critique is stamped ───
   - type: command_succeeds
     command: |
       f="{workspace}/11-critique-{instance}.md"
@@ -1061,35 +1368,73 @@ validations:
               p = os.path.join(root, cands[0])
           assert int(line) <= sum(1 for _ in open(p, errors="replace")), f"{path}:{line} is past the end"
       PY
-    condition: "stage == 11"
+    condition: "stage == 12"
     timeout_seconds: 60
     description: "Every finding names a path:line that exists (or the critic wrote NO FINDINGS)"
+  - type: command_succeeds
+    command: 'python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/11-critique-{instance}.md" --stage 12 --workspace "{workspace}" --project-root {project_root} --stamp'
+    condition: "stage == 12"
+    timeout_seconds: 120
+    description: "Each critique is stamped with the commit it judged (HEAD when it was written) and declares its caveats as records"
 
-  # ── 12 Refine: every kept commit is green ───────────────────────────────
+  # ── 13 Refine: every kept commit is green ───────────────────────────────
   - type: content_regex
     path: "{workspace}/12-refine-log.md"
     pattern: "## Pass \\d+"
-    condition: "stage == 12"
+    condition: "stage == 13"
     stage: 1
     description: "The pass is logged"
   - type: command_succeeds
     command: 'cd {project_root} && git checkout -q {rewrite_branch} && bash -c {test_command} && bash -c {integration_test_command}'
-    condition: "stage == 12"
+    condition: "stage == 13"
     stage: 2
     timeout_seconds: 1800
     description: "The rewrite branch is green on unit and integration after refinement"
+  - type: command_succeeds
+    command: 'python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/12-refine-log.md" --stage 13 --workspace "{workspace}" --project-root {project_root}'
+    condition: "stage == 13"
+    timeout_seconds: 120
+    description: "Every refine pass entry ends with a Caveats section; a flickering input is a flaky_input record"
 
-  # ── 13 Final review: COMPLETE only when the hard gates hold ─────────────
+  # ── 14 Critique currency (cli) ──────────────────────────────────────────
+  - type: command_succeeds
+    command: 'grep -qxE "GATE: (PASS|REFUSED)" "{workspace}/14-currency-verdict.txt"'
+    condition: "stage == 14"
+    timeout_seconds: 10
+    description: "The currency gate ran to a verdict: the critiques judge HEAD's tree, or the next pass re-runs them (a refusal is carried to the completion gate)"
+
+  # ── 15 Caveat gate (cli) ────────────────────────────────────────────────
+  - type: command_succeeds
+    command: 'grep -qxE "GATE: (PASS|REFUSED)" "{workspace}/15-caveats-verdict.txt" && test -s "{workspace}/caveats.yaml"'
+    condition: "stage == 15"
+    timeout_seconds: 10
+    description: "The caveat gate ran to a verdict and wrote the ledger; every record was re-proved and weighed (a refusal is carried to the completion gate)"
+
+  # ── 16 Final review: quotes the gate's scorecard, is stamped ────────────
+  - type: command_succeeds
+    command: 'grep -qE "^\*\*Decision:\*\* (CONTINUE|COMPLETE)$" "{workspace}/13-final-review.md"'
+    condition: "stage == 16"
+    timeout_seconds: 10
+    description: "The review states its decision on its own line"
+  - type: command_succeeds
+    command: 'python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/13-final-review.md" --stage 16 --workspace "{workspace}" --project-root {project_root} --stamp --quote'
+    condition: "stage == 16"
+    timeout_seconds: 120
+    description: "The review is stamped with the commit it judged and quotes the caveat gate's scorecard block byte for byte"
+
+  # ── 17 Completion gate (cli): the only writer of the COMPLETE marker ────
+  - type: command_succeeds
+    command: 'grep -qxE "GATE: (PASS|REFUSED-CONTINUE)" "{workspace}/17-completion-verdict.txt"'
+    condition: "stage == 17"
+    timeout_seconds: 10
+    description: "The completion gate accepted the review (PASS) or refused COMPLETE for the next iteration (REFUSED-CONTINUE); above max_unproven_share it is REFUSED-STOP, which fails this sheet and ends the job"
   - type: command_succeeds
     command: |
-      f="{workspace}/13-final-review.md"
-      grep -qE "^\s*\**(CONTINUE|COMPLETE)\**\s*$" "$f" || exit 1
-      if grep -qE "^\s*\**COMPLETE\**\s*$" "$f"; then
-        test -f "{workspace}/.rewrite-complete" \
-        && { test -f "{workspace}/09-behaviour-green.txt" || grep -q "status: CONVERGED" "{workspace}/06-gate-status.yaml"; }
+      if grep -qx -F "GATE: PASS" "{workspace}/17-completion-verdict.txt" && grep -qE "^\*\*Decision:\*\* COMPLETE$" "{workspace}/13-final-review.md"; then
+        test -f "{workspace}/.rewrite-complete"
       else
         ! test -f "{workspace}/.rewrite-complete"
       fi
-    condition: "stage == 13"
-    timeout_seconds: 30
-    description: "COMPLETE requires green behaviour (or convergence) and writes the marker; CONTINUE does not"
+    condition: "stage == 17"
+    timeout_seconds: 10
+    description: ".rewrite-complete exists only after an accepted COMPLETE; every refusal removes it"
