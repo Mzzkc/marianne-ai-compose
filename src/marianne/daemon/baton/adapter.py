@@ -175,6 +175,24 @@ _KILL_GRACE_SECONDS = 2.0
 _INBOX_WARN_SIZE = 512
 _INBOX_WARN_INTERVAL = 30.0  # seconds between repeated high-water warnings
 
+# Pattern types that may be injected into a Musician's prompt (#596, IDIOM-LS1).
+# An ALLOWLIST, not a denylist: a type added later stays out of prompts until
+# someone decides it belongs there. What is left out, and why:
+#   - resource_anomaly, resource_correlation — profiler telemetry ("PID 1234
+#     RSS grew 122%"). Useful to the profiler; nothing a Musician can act on.
+#   - high_confidence, output_pattern — have no prompt guidance template.
+#   - error, and anything unlisted — not guidance about doing the work.
+# Types that describe how a sheet went wrong or what to do differently stay.
+INJECTABLE_PATTERN_TYPES: frozenset[str] = frozenset({
+    "validation_failure",
+    "retry_success",
+    "completion_mode",
+    "first_attempt_success",
+    "low_confidence",
+    "semantic_failure",
+    "semantic_insight",
+})
+
 
 @dataclass
 class ProcessGroupCleanupResult:
@@ -2135,7 +2153,8 @@ class BatonAdapter:
         """Learned patterns for the executing instrument, for injection (#200).
 
         Queries the GlobalLearningStore for instrument-specific + universal
-        patterns, excluding quarantined (untrusted) ones, and converts each to
+        patterns of the allowlisted types (``INJECTABLE_PATTERN_TYPES``, #596),
+        excluding quarantined (untrusted) ones, and converts each to
         a compact prompt string paired with its PatternRecord ID.
         ``get_patterns`` is a SYNCHRONOUS sqlite query and this runs on the
         conductor event loop, so it is dispatched off-loop via
@@ -2156,6 +2175,8 @@ class BatonAdapter:
             exclude_quarantined=True,
             limit=10,
             min_priority=0.1,
+            # #596: only types a Musician can act on — never profiler telemetry.
+            pattern_types=INJECTABLE_PATTERN_TYPES,
         )
         entries = [
             (r.id, s) for r in records if (s := self._pattern_to_str(r)) is not None

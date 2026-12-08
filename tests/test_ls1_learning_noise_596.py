@@ -144,3 +144,166 @@ class TestAnalyzerIgnoresAnomalyEvents:
         await analyzer.stop(bus)
         assert bus.subscriber_count == 0
         await bus.shutdown()
+
+
+# ── C2: type allowlist at the injection query ──────────────────────────────
+
+
+def _record(
+    store: GlobalLearningStore,
+    pattern_type: str,
+    name: str,
+    *,
+    description: str = "A description long enough to be worth injecting.",
+) -> str:
+    """Write one pattern of ``pattern_type`` into a real store and return its id."""
+    return store.record_pattern(
+        pattern_type=pattern_type,
+        pattern_name=name,
+        description=description,
+    )
+
+
+class TestInjectablePatternTypes:
+    """C2: only allowlisted pattern types may be injected into a prompt.
+
+    ``resource_anomaly`` is profiler process telemetry (a PID's RSS growth).
+    ``resource_correlation`` is the same kind of telemetry one step removed
+    ("jobs with peak RSS 512MB-1GB have 0% failure rate") — neither is
+    something a Musician can act on. An allowlist, not a denylist, so a type
+    added later is excluded until someone decides it belongs in a prompt.
+    """
+
+    def _store_with_one_of_each(
+        self, store: GlobalLearningStore, pattern_types: list[str]
+    ) -> dict[str, str]:
+        return {pt: _record(store, pt, f"{pt}:ls1") for pt in pattern_types}
+
+    def test_allowlist_excludes_every_profiler_telemetry_type(self) -> None:
+        """Both profiler products are out, and the allowlist is non-empty."""
+        from marianne.daemon.baton.adapter import INJECTABLE_PATTERN_TYPES
+
+        assert "resource_anomaly" not in INJECTABLE_PATTERN_TYPES
+        assert "resource_correlation" not in INJECTABLE_PATTERN_TYPES
+        assert len(INJECTABLE_PATTERN_TYPES) > 0
+
+    def test_allowlist_members_are_real_pattern_types(self) -> None:
+        """Every allowlisted name is a PatternType value (no typos, no drift)."""
+        from marianne.daemon.baton.adapter import INJECTABLE_PATTERN_TYPES
+        from marianne.learning.patterns import PatternType
+
+        values = {m.value for m in PatternType}
+        assert set(INJECTABLE_PATTERN_TYPES) <= values
+        # The four types a Musician can act on are all present.
+        assert {"validation_failure", "semantic_failure", "semantic_insight"} <= set(
+            INJECTABLE_PATTERN_TYPES
+        )
+
+    @pytest.mark.asyncio
+    async def test_builder_returns_no_anomaly_entry(self, tmp_path: Path) -> None:
+        """With anomalies active in the store, the builder returns none of them."""
+        from marianne.daemon.baton.adapter import BatonAdapter
+
+        store = GlobalLearningStore(tmp_path / "learning.db")
+        self._store_with_one_of_each(
+            store,
+            ["resource_anomaly", "resource_correlation", "semantic_insight", "validation_failure"],
+        )
+        adapter = BatonAdapter(learning_store=store)
+        try:
+            entries = await adapter._build_learned_patterns("claude-code")
+            assert entries is not None
+            names = [text.split(":", 1)[0] for _, text in entries]
+            assert not any("resource_anomaly" in n for n in names), names
+            assert not any("resource_correlation" in n for n in names), names
+            assert len(entries) == 2
+        finally:
+            store.close()
+
+    @pytest.mark.asyncio
+    async def test_builder_passes_allowlist_to_query(self) -> None:
+        """The allowlist reaches get_patterns; an unfiltered query is never made."""
+        from marianne.daemon.baton.adapter import INJECTABLE_PATTERN_TYPES, BatonAdapter
+
+        store = MagicMock()
+        store.get_patterns.return_value = []
+        adapter = BatonAdapter(learning_store=store)
+        assert await adapter._build_learned_patterns("claude-code") is None
+        kwargs = store.get_patterns.call_args.kwargs
+        assert kwargs["pattern_types"] == INJECTABLE_PATTERN_TYPES
+
+
+    @pytest.mark.parametrize(
+        "allowed",
+        [
+            ["semantic_insight"],
+            ["semantic_insight", "validation_failure"],
+            ("semantic_insight",),  # any Collection, not just a list
+        ],
+    )
+    def test_query_returns_only_allowlisted_types(
+        self, tmp_path: Path, allowed: list[str]
+    ) -> None:
+        """get_patterns admits exactly the allowlisted types from a real store."""
+        store = GlobalLearningStore(tmp_path / "learning.db")
+        try:
+            self._store_with_one_of_each(
+                store,
+                [
+                    "resource_anomaly",
+                    "resource_correlation",
+                    "semantic_insight",
+                    "validation_failure",
+                ],
+            )
+            got = {
+                r.pattern_type
+                for r in store.get_patterns(min_priority=0.0, limit=100, pattern_types=allowed)
+            }
+            assert got == set(allowed)
+        finally:
+            store.close()
+
+    def test_query_empty_allowlist_matches_nothing(self, tmp_path: Path) -> None:
+        """An empty allowlist is a filter that matches nothing, never 'no filter'."""
+        store = GlobalLearningStore(tmp_path / "learning.db")
+        try:
+            self._store_with_one_of_each(store, ["semantic_insight", "validation_failure"])
+            unfiltered = store.get_patterns(min_priority=0.0, limit=100)
+            assert len(unfiltered) == 2
+            assert store.get_patterns(min_priority=0.0, limit=100, pattern_types=()) == []
+            assert store.get_patterns(min_priority=0.0, limit=100, pattern_types=[]) == []
+        finally:
+            store.close()
+
+    def test_query_allowlist_and_single_type_both_apply(self, tmp_path: Path) -> None:
+        """pattern_types narrows; combined with pattern_type the row must satisfy both."""
+        store = GlobalLearningStore(tmp_path / "learning.db")
+        try:
+            self._store_with_one_of_each(store, ["semantic_insight", "validation_failure"])
+            both = store.get_patterns(
+                min_priority=0.0,
+                limit=100,
+                pattern_type="validation_failure",
+                pattern_types=["semantic_insight", "validation_failure"],
+            )
+            assert [r.pattern_type for r in both] == ["validation_failure"]
+            conflict = store.get_patterns(
+                min_priority=0.0,
+                limit=100,
+                pattern_type="semantic_insight",
+                pattern_types=["validation_failure"],
+            )
+            assert conflict == []
+        finally:
+            store.close()
+
+    def test_query_without_allowlist_is_unchanged(self, tmp_path: Path) -> None:
+        """Omitting pattern_types keeps today's behaviour, telemetry included."""
+        store = GlobalLearningStore(tmp_path / "learning.db")
+        try:
+            self._store_with_one_of_each(store, ["resource_anomaly", "semantic_insight"])
+            got = {r.pattern_type for r in store.get_patterns(min_priority=0.0, limit=100)}
+            assert got == {"resource_anomaly", "semantic_insight"}
+        finally:
+            store.close()

@@ -194,12 +194,16 @@ class TestPatternFeedbackRecording:
             ("p-high", "[✓] path guard: Keep generated files inside the workspace."),
             ("p-low", "[⚠] retry clock: Respect rate-limit wait windows."),
         ]
+        # #596: the query is restricted to the injectable pattern types.
+        from marianne.daemon.baton.adapter import INJECTABLE_PATTERN_TYPES
+
         store.get_patterns.assert_called_once_with(
             instrument_name="claude-code",
             include_universal=True,
             exclude_quarantined=True,
             limit=10,
             min_priority=0.1,
+            pattern_types=INJECTABLE_PATTERN_TYPES,
         )
 
     def test_record_applied_patterns_updates_sheet_state(self):

@@ -12,7 +12,7 @@ This is the "hub" mixin — other pattern sub-mixins depend on its query methods
 
 import json
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from contextlib import AbstractContextManager
 from datetime import datetime
 from typing import Any, Protocol
@@ -51,6 +51,7 @@ class PatternQueryProtocol(Protocol):
         include_inactive: bool = ...,
         instrument_name: str | None = ...,
         include_universal: bool = ...,
+        pattern_types: Collection[str] | None = ...,
     ) -> list[PatternRecord]: ...
 
     def get_pattern_by_id(self, pattern_id: str) -> PatternRecord | None: ...
@@ -83,6 +84,7 @@ class PatternQueryMixin:
         include_inactive: bool = False,
         instrument_name: str | None = None,
         include_universal: bool = True,
+        pattern_types: Collection[str] | None = None,
     ) -> list[PatternRecord]:
         """Get patterns from the global store.
 
@@ -105,6 +107,11 @@ class PatternQueryMixin:
             include_universal: If True (default) AND instrument_name is set,
                               also include patterns where instrument_name is NULL
                               (universal patterns applicable to all instruments).
+            pattern_types: Optional allowlist. When given, only patterns whose
+                         type is in this collection are returned. An empty
+                         collection matches nothing (it never means "no
+                         filter"). When combined with pattern_type, both apply.
+                         Used to keep profiler telemetry out of prompts (#596).
 
         Returns:
             List of PatternRecord objects sorted by priority.
@@ -119,6 +126,18 @@ class PatternQueryMixin:
 
             if pattern_type:
                 wb.add("pattern_type = ?", pattern_type)
+
+            # #596: type allowlist. An empty collection is a real filter that
+            # matches nothing — it must never degrade into an unfiltered query.
+            if pattern_types is not None:
+                types = list(pattern_types)
+                if not types:
+                    wb.add("1=0")
+                elif len(types) == 1:
+                    wb.add("pattern_type = ?", types[0])
+                else:
+                    placeholders = ", ".join("?" for _ in types)
+                    wb.add(f"pattern_type IN ({placeholders})", *types)
 
             # v14: Instrument name filter — when specified, match exact instrument
             # or (if include_universal) also include NULL (universal) patterns
@@ -186,6 +205,7 @@ class PatternQueryMixin:
                     include_inactive=include_inactive,
                     context_tags=context_tags,
                     limit=limit,
+                    pattern_types=(sorted(pattern_types) if pattern_types is not None else None),
                 )
 
             return results
