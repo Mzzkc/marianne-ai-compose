@@ -21,6 +21,14 @@ JSON object on stdout.
             returns the customer's reply, or ended=true when the customer stops
     finish  --workdir W                 end the conversation (if still open),
             grade it, write result.json; returns the verdict fields
+    history --workdir W                 the conversation so far, one line per message
+    tickets --workdir W                 review mode: the held-back write calls
+    decide  --workdir W --ticket N --verdict approve|reject [--note TEXT]
+            review mode: a reviewer's decision; approve executes the held call
+
+In review mode (open --review) a call to a state-changing tool is not executed:
+it becomes a ticket, because the benchmark grades final state and a wrong write
+cannot be undone by a later correction. Reads run at once.
 
 State files in W: meta.json, transcript.jsonl (every message, in order),
 calls.jsonl (tool calls, replayed to rebuild state), result.json (after finish).
@@ -172,7 +180,7 @@ def cmd_open(a) -> dict:
     from tau2.config import DEFAULT_MAX_ERRORS  # noqa: F401  (import proves tau2 is the pinned one)
     meta = {"bench_dir": str(Path(a.bench_dir).resolve()), "task_id": a.task_id, "seed": a.seed,
             "agent_model": a.agent_model, "user_model": a.user_model,
-            "max_steps": 200, "max_errors": 10, "opened_monotonic": None}
+            "max_steps": 200, "max_errors": 10, "review": bool(getattr(a, "review", False))}
     T.check_pin(Path(meta["bench_dir"]))
     t0 = time.monotonic()
     (w / "meta.json").write_text(json.dumps(meta))
@@ -208,6 +216,12 @@ def cmd_call(a) -> dict:
     _replay(orch, calls)
     replay_s = time.monotonic() - t0
     from tau2.data_model.message import AssistantMessage, ToolCall
+    if meta.get("review") and orch.environment._has_tool(a.tool) and orch.environment._is_mutating_tool(a.tool):
+        tk = _read_lines(w / "tickets.jsonl")
+        ticket = {"ticket": len(tk) + 1, "tool": a.tool, "args": json.loads(a.args), "status": "PENDING_REVIEW"}
+        _append(w / "tickets.jsonl", ticket)
+        return {"held_for_review": ticket["ticket"], "status": "PENDING_REVIEW",
+                "note": "state-changing call not executed; end your turn so the reviewer can decide"}
     n = len(calls) + 1
     tc = ToolCall(id=f"bx2_{n}", name=a.tool, arguments=json.loads(a.args), requestor="assistant")
     am = AssistantMessage(role="assistant", content=None, tool_calls=[tc])
@@ -221,6 +235,56 @@ def cmd_call(a) -> dict:
     _append(w / "timing.jsonl", {"op": "call", "tool": a.tool, "replay_s": round(replay_s, 3),
                                  "total_s": round(time.monotonic() - t0, 3)})
     return {"output": r.content, "error": bool(r.error), "ended": over is not None, "termination": over}
+
+
+def cmd_history(a) -> dict:
+    lines = []
+    for d in _read_lines(Path(a.workdir) / "transcript.jsonl"):
+        if d.get("tool_calls"):
+            for tc in d["tool_calls"]:
+                lines.append(f"{d['role']} CALL {tc['name']} {json.dumps(tc['arguments'])}")
+        elif d["role"] == "tool":
+            lines.append(f"tool RESULT {'ERROR ' if d.get('error') else ''}{(d.get('content') or '')[:600]}")
+        else:
+            lines.append(f"{d['role']}: {d.get('content')}")
+    return {"messages": len(lines), "history": lines}
+
+
+def _tickets(w: Path) -> list[dict]:
+    """Latest state per ticket: decisions are appended, the last line for a number wins."""
+    latest: dict[int, dict] = {}
+    for d in _read_lines(w / "tickets.jsonl"):
+        latest[d["ticket"]] = {**latest.get(d["ticket"], {}), **d}
+    return [latest[k] for k in sorted(latest)]
+
+
+def cmd_tickets(a) -> dict:
+    return {"tickets": _tickets(Path(a.workdir))}
+
+
+def cmd_decide(a) -> dict:
+    w = Path(a.workdir)
+    meta = _load_meta(w)
+    tk = {t["ticket"]: t for t in _tickets(w)}
+    if a.ticket not in tk:
+        return {"error": f"no ticket {a.ticket}"}
+    if tk[a.ticket]["status"] != "PENDING_REVIEW":
+        return {"error": f"ticket {a.ticket} already decided: {tk[a.ticket]['status']}"}
+    if a.verdict == "reject":
+        _append(w / "tickets.jsonl", {"ticket": a.ticket, "status": "REJECTED", "note": a.note or ""})
+        return {"ticket": a.ticket, "status": "REJECTED"}
+    cfg, task, orch = _build(meta)
+    calls = _read_lines(w / "calls.jsonl")
+    _replay(orch, calls)
+    from tau2.data_model.message import AssistantMessage, ToolCall
+    t = tk[a.ticket]
+    tc = ToolCall(id=f"bx2_{len(calls) + 1}", name=t["tool"], arguments=t["args"], requestor="assistant")
+    _append(w / "transcript.jsonl", AssistantMessage(role="assistant", content=None, tool_calls=[tc]).model_dump(mode="json"))
+    r = orch.environment.get_response(tc)
+    _append(w / "calls.jsonl", {"id": tc.id, "tool": tc.name, "args": tc.arguments, "requestor": "assistant"})
+    _append(w / "transcript.jsonl", r.model_dump(mode="json"))
+    _append(w / "tickets.jsonl", {"ticket": a.ticket, "status": "APPROVED_EXECUTED", "note": a.note or ""})
+    return {"ticket": a.ticket, "status": "APPROVED_EXECUTED", "output": r.content, "error": bool(r.error)}
 
 
 def cmd_say(a) -> dict:
@@ -303,7 +367,8 @@ def main(argv=None) -> int:
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--agent-model", default=T.DEFAULT_AGENT_MODEL)
     p.add_argument("--user-model", default=T.DEFAULT_USER_MODEL)
-    for n in ("tools", "call", "say", "finish"):
+    p.add_argument("--review", action="store_true", help="hold state-changing calls for a reviewer")
+    for n in ("tools", "call", "say", "finish", "history", "tickets", "decide"):
         q = sub.add_parser(n)
         q.add_argument("--workdir", required=True)
         if n == "call":
@@ -311,8 +376,13 @@ def main(argv=None) -> int:
             q.add_argument("--args", default="{}")
         if n == "say":
             q.add_argument("--text", required=True)
+        if n == "decide":
+            q.add_argument("--ticket", type=int, required=True)
+            q.add_argument("--verdict", choices=("approve", "reject"), required=True)
+            q.add_argument("--note", default="")
     a = ap.parse_args(argv)
-    out = {"open": cmd_open, "tools": cmd_tools, "call": cmd_call, "say": cmd_say, "finish": cmd_finish}[a.cmd](a)
+    out = {"open": cmd_open, "tools": cmd_tools, "call": cmd_call, "say": cmd_say, "finish": cmd_finish,
+           "history": cmd_history, "tickets": cmd_tickets, "decide": cmd_decide}[a.cmd](a)
     print(json.dumps(out))
     return 0
 

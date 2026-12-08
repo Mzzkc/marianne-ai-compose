@@ -1,0 +1,295 @@
+# Run with:
+#   mzt run examples/engineering/orchestration-bench.yaml --job-id bx-a-1 \
+#     --var arm=a --var seed=20261208 --var n=5 \
+#     --var bench_dir=/path/to/benchmark-checkout \
+#     --var bench_python=/path/to/benchmark-venv/bin/python \
+#     --var ledger=/path/to/bench-ledger.jsonl
+#
+# ╔══════════════════════════════════════════════════════════════════════════╗
+# ║  ORCHESTRATION BENCH — one arm, one seeded task list, one ledger row    ║
+# ║  per task                                                               ║
+# ╠══════════════════════════════════════════════════════════════════════════╣
+# ║  Question it measures: does a Marianne score beat one agent alone, and  ║
+# ║  can small models with one stronger reviewer match the strong model at  ║
+# ║  lower cost. Cost separates harnesses far more than success does, so    ║
+# ║  every row carries tokens by route, wall time, attempts and cost per    ║
+# ║  solved task; a route that reports no token count is UNKNOWN, never 0.  ║
+# ║                                                                         ║
+# ║  Arms (--var arm=):                                                     ║
+# ║    a  the strong model alone in the benchmark's own plain agent harness ║
+# ║    b  the same model, driven by this score, one conversation per task   ║
+# ║    c  small workers plus one stronger reviewer who approves every write ║
+# ║  Arm d (the same as c, conducted by a small model) is the sibling       ║
+# ║  score orchestration-bench-conducted.yaml.                              ║
+# ║                                                                         ║
+# ║  Flow per job: select (draw, pin check, clear markers) → for each task: ║
+# ║  open → plain | work-b | (work-c ↔ review-c ↔ settle) → grade; then the ║
+# ║  gate appends one row per task, or refuses.                             ║
+# ║                                                                         ║
+# ║  Sheets: 9 per task list (loop members repeat per task)                 ║
+# ║  Time: about 3-6 min per task for arm a; arms b and c are measured in   ║
+# ║  assets/orchestration-bench/METHOD.md                                   ║
+# ║  Cost: subscription and free routes only; no per-token API spend        ║
+# ╚══════════════════════════════════════════════════════════════════════════╝
+
+name: orchestration-bench
+description: >
+  Orchestration benchmark. A benchmark adapter and a seeded task list go in; one
+  arm runs per job; one row per task is appended to a versioned ledger with
+  tokens by route (UNKNOWN when a route reports none), wall time, attempts and
+  a verdict. A task with no verdict is a failure, never a skip.
+
+workspace: ../../workspaces/orchestration-bench
+
+workspace_lifecycle:
+  archive_on_fresh: true
+  max_archives: 10
+
+# ══════════════════════════════════════════════
+# INSTRUMENTS — pinned seats. The strong seat and the small seat are
+# explicit chains so a maker and its judge never share a model by accident:
+# worker and reviewer list their routes in opposite orders.
+# ══════════════════════════════════════════════
+
+instrument: cli
+instrument_fallbacks: []
+
+instruments:
+  # Arm b: the strong model alone at the conversation. One tool: Bash, which
+  # runs the environment command line. A pinned model, no capability class.
+  strong-driver:
+    chain:
+      - {profile: claude-code, config: {model: "glm-5.4[1m]", tools: [Bash], timeout_seconds: 3600}}
+      - {profile: opencode, config: {model: zai-coding-plan/glm-5.4, timeout_seconds: 3600}}
+  # Arm c worker: the fast class's head entries, pinned.
+  small-worker:
+    chain:
+      - {profile: opencode, config: {model: zai-coding-plan/glm-5.3-flash, timeout_seconds: 1800}}
+      - {profile: claude-code, config: {model: glm-5.3-flash, tools: [Bash], timeout_seconds: 1800}}
+  # Arm c reviewer: the strong model, opposite order to the worker's chain.
+  strong-reviewer:
+    chain:
+      - {profile: claude-code, config: {model: "glm-5.4[1m]", tools: [Bash], timeout_seconds: 1200}}
+      - {profile: opencode, config: {model: zai-coding-plan/glm-5.4, timeout_seconds: 1200}}
+
+movements:
+  1: {name: Select,   instrument: cli, instrument_fallbacks: []}
+  2: {name: Open,     instrument: cli, instrument_fallbacks: []}
+  3: {name: Plain,    instrument: cli, instrument_fallbacks: []}
+  4: {name: Drive,    instrument: strong-driver}
+  5: {name: Work,     instrument: small-worker}
+  6: {name: Review,   instrument: strong-reviewer}
+  7: {name: Settle,   instrument: cli, instrument_fallbacks: []}
+  8: {name: Grade,    instrument: cli, instrument_fallbacks: []}
+  9: {name: Gate,     instrument: cli, instrument_fallbacks: []}
+
+# ══════════════════════════════════════════════
+# SHEETS AND FLOW
+# ══════════════════════════════════════════════
+
+sheet:
+  size: 1
+  total_items: 9
+  descriptions:
+    1: "Draw the seeded task list, check the benchmark pin, clear markers"
+    2: "Open the next task"
+    3: "Arm a: the benchmark's own plain agent runs the task"
+    4: "Arm b: the strong model conducts the whole conversation"
+    5: "Arm c: the small worker advances the conversation, holds writes"
+    6: "Arm c: the stronger reviewer decides each held write"
+    7: "Arm c: end the worker/reviewer loop when the task is settled"
+    8: "Grade the task with the benchmark's own evaluator"
+    9: "Gate: append one ledger row per task, or refuse"
+
+  # Each worker reply is captured so the grade step can audit it for reads of the
+  # benchmark's answer files. The audit sees the last reply of each seat only; the
+  # limit is stated in METHOD.md.
+  stdout_to:
+    4: stdout-b.txt
+    5: stdout-c.txt
+    6: stdout-r.txt
+
+  per_sheet_fallbacks:
+    1: []
+    2: []
+    3: []
+    7: []
+    8: []
+    9: []
+
+  dependencies:
+    2: [1]
+    3: [2]
+    4: [3]
+    5: [4]
+    6: [5]
+    7: [6]
+    8: [7]
+    9: [8]
+
+  # A sheet that does not belong to the chosen arm is skipped. An arm with
+  # no AI sheet at all (arm a) therefore never spends a model call here.
+  skip_when:
+    3:
+      command: 'test "$(cat {workspace}/arm.txt)" != a'
+      description: "Plain harness is arm a only"
+      timeout_seconds: 5
+    4:
+      command: 'test "$(cat {workspace}/arm.txt)" != b'
+      description: "Score-driven strong model is arm b only"
+      timeout_seconds: 5
+    5:
+      command: 'test "$(cat {workspace}/arm.txt)" != c'
+      description: "Small worker is arm c only"
+      timeout_seconds: 5
+    6:
+      command: 'test "$(cat {workspace}/arm.txt)" != c || sh {workspace}/check.sh no-pending'
+      description: "Reviewer runs only for arm c and only while a write is held"
+      timeout_seconds: 20
+    7:
+      command: 'test "$(cat {workspace}/arm.txt)" != c'
+      description: "Settling is arm c only"
+      timeout_seconds: 5
+
+  # Outer loop: one pass per task. The bound is the task list (the open step
+  # writes tasks-done.txt after the last task); the cap is a safety limit, and
+  # a loop that hits it without the marker leaves the gate to refuse the run.
+  # Inner loop: arm c alternates worker and reviewer until the task is settled
+  # (conversation ended, nothing held) or the pass cap is reached.
+  loops:
+    2-8:
+      index: task_no
+      until: 'file("tasks-done.txt").exists'
+      max_iterations: 40
+    5-7:
+      index: pass_no
+      until: 'file("inner-done.txt").exists'
+      max_iterations: 8
+
+retry:
+  max_retries: 1
+
+stale_detection:
+  enabled: true
+  idle_timeout_seconds: 1800
+
+# ══════════════════════════════════════════════
+# PROMPT
+# ══════════════════════════════════════════════
+
+prompt:
+  variables:
+    arm: "a"
+    seed: "20261208"
+    n: "5"
+    # No default can be right for these three; the run names them.
+    bench_dir: "[CHANGE THIS: path to the benchmark checkout, pinned to the adapter commit]"
+    bench_python: "[CHANGE THIS: path to the Python 3.12 interpreter of the benchmark environment]"
+    ledger: "[CHANGE THIS: path of the append-only ledger file, outside the repository]"
+    run_id: "bx-run"
+    assets: "{{ score_dir }}/assets/orchestration-bench"
+  template: |
+    {% if stage == 1 %}
+    set -e
+    {{ bench_python }} {{ assets }}/bench_run.py select --ws "{{ workspace }}" --bench-dir "{{ bench_dir }}" --seed {{ seed }} --n {{ n }} --arm {{ arm }} --ledger "{{ ledger }}" --run-id "{{ run_id }}"
+    {% elif stage == 2 %}
+    set -e
+    {{ bench_python }} {{ assets }}/bench_run.py open --ws "{{ workspace }}" --bench-dir "{{ bench_dir }}"
+    {% elif stage == 3 %}
+    set -e
+    {{ bench_python }} {{ assets }}/bench_run.py plain --ws "{{ workspace }}" --bench-dir "{{ bench_dir }}"
+    {% elif stage == 4 %}
+    You are a customer-service agent for a bank. One customer is waiting. Your whole
+    job is to help them according to the policy, using the environment command line
+    below and nothing else. Do not read any file other than the two named here, and
+    do not look for benchmark data, task definitions or answers anywhere on this machine.
+
+    Task directory: {{ workspace }}/tasks/ (read `{{ workspace }}/current.json` for the task id; the task directory is that id below `tasks/`).
+
+    First run: `{{ bench_python }} {{ assets }}/bench_run.py attempt --ws "{{ workspace }}"` (it counts this attempt).
+    Then read, in the task directory, `policy.md` (the bank's policy, which you must follow) and `tools.json` (the tools you may use).
+    If `{{ bench_python }} {{ assets }}/bx2_env.py history --workdir <task directory>` shows earlier messages, an earlier attempt already began this conversation: continue it, do not restart.
+
+    The commands, every one prints a JSON object:
+      `{{ bench_python }} {{ assets }}/bx2_env.py history --workdir <task directory>`   the conversation so far
+      `{{ bench_python }} {{ assets }}/bx2_env.py call --workdir <task directory> --tool NAME --args '<JSON object>'`   one tool call
+      `{{ bench_python }} {{ assets }}/bx2_env.py say --workdir <task directory> --text '<message>'`   a message to the customer; the reply comes back
+
+    Rules: one thing at a time. Call a tool, or talk to the customer, never both in one step.
+    Follow the policy exactly. Make a state-changing call only when the policy allows it
+    and the customer has agreed. When the customer's request is settled, say goodbye with
+    `say`. The conversation is over when a result says `"ended": true`. Do not grade,
+    summarise or write any file. Stop when it has ended.
+    {% elif stage == 5 %}
+    You are the working agent for a bank customer. A reviewer checks every state-changing
+    step before it runs. Use the environment command line below and nothing else. Do not read
+    any file other than the two named here, and do not look for benchmark data or answers.
+
+    Task directory: {{ workspace }}/tasks/ (read `{{ workspace }}/current.json` for the task id; the task directory is that id below `tasks/`).
+
+    First read `policy.md` and `tools.json` in the task directory, then run
+    `{{ bench_python }} {{ assets }}/bx2_env.py history --workdir <task directory>` and `{{ bench_python }} {{ assets }}/bx2_env.py tickets --workdir <task directory>`.
+    Continue the conversation from where it stands; never restart it.
+
+    Commands, each prints a JSON object:
+      `{{ bench_python }} {{ assets }}/bx2_env.py call --workdir <task directory> --tool NAME --args '<JSON object>'`
+      `{{ bench_python }} {{ assets }}/bx2_env.py say --workdir <task directory> --text '<message>'`
+
+    Reading tools run at once. A state-changing tool is not run: it answers
+    `PENDING_REVIEW` and a ticket is held for the reviewer. When you get that answer, stop
+    and end your turn; the reviewer decides and you are called again. A rejected ticket
+    carries a reason: change your plan to meet it, do not resubmit the same call.
+    Follow the policy exactly. When the customer's request is settled, say goodbye with `say`.
+    The conversation is over when a result says `"ended": true`. Write no file. Stop when
+    it has ended or when a write is held.
+    {% elif stage == 6 %}
+    You are the reviewer. A small working agent is serving a bank customer and has held one
+    or more state-changing calls for your decision. A wrong write cannot be undone, so be
+    strict: approve a call only if the policy permits it for this customer now, the customer
+    asked for it or agreed to it, and its arguments match what was agreed.
+
+    Task directory: {{ workspace }}/tasks/ (read `{{ workspace }}/current.json` for the task id; the task directory is that id below `tasks/`).
+
+    Read `policy.md` in the task directory, then run
+    `{{ bench_python }} {{ assets }}/bx2_env.py history --workdir <task directory>` and `{{ bench_python }} {{ assets }}/bx2_env.py tickets --workdir <task directory>`.
+    For every ticket whose status is PENDING_REVIEW run exactly one of:
+      `{{ bench_python }} {{ assets }}/bx2_env.py decide --workdir <task directory> --ticket N --verdict approve --note '<why>'`
+      `{{ bench_python }} {{ assets }}/bx2_env.py decide --workdir <task directory> --ticket N --verdict reject --note '<what is wrong and what to do instead>'`
+    Approving runs the call. Do not call tools, talk to the customer, read any other file,
+    or look for benchmark data. Decide every pending ticket, then stop.
+    {% elif stage == 7 %}
+    set -e
+    {{ bench_python }} {{ assets }}/bench_run.py settle --ws "{{ workspace }}"
+    {% elif stage == 8 %}
+    set -e
+    {{ bench_python }} {{ assets }}/bench_run.py grade --ws "{{ workspace }}"
+    {% elif stage == 9 %}
+    set -e
+    {{ bench_python }} {{ assets }}/bench_run.py gate --ws "{{ workspace }}"
+    {% endif %}
+
+validations:
+  - type: command_succeeds
+    command: 'sh {workspace}/check.sh selected'
+    condition: "stage == 1"
+    description: "The task list was drawn and the arm is valid"
+  - type: command_succeeds
+    command: 'sh {workspace}/check.sh opened'
+    condition: "stage == 2"
+    description: "The next task was opened"
+  - type: command_succeeds
+    command: 'sh {workspace}/check.sh result'
+    condition: "stage == 3"
+    description: "The plain harness left a result for this task"
+  - type: command_succeeds
+    command: 'sh {workspace}/check.sh ended'
+    condition: "stage == 4"
+    description: "The conversation ended; a worker that stopped early did not finish"
+  - type: command_succeeds
+    command: 'sh {workspace}/check.sh result'
+    condition: "stage == 8"
+    description: "The task was graded"
+  - type: command_succeeds
+    command: 'sh {workspace}/check.sh gated'
+    condition: "stage == 9"
+    description: "The ledger holds exactly one row per task of this run"
