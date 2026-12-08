@@ -852,6 +852,13 @@ class BatonAdapter:
             pool: The backend pool from the manager.
         """
         self._backend_pool = pool
+        # The pool's registry is the truth for "loaded and usable": the baton
+        # must not seat a fallback the pool would refuse (#607). A pool that
+        # cannot enumerate its profiles cannot vouch for any, so it binds none
+        # and the baton's own registration stays the voucher.
+        self._baton.set_profile_authority(
+            pool if callable(getattr(pool, "loaded_profile_names", None)) else None
+        )
 
     def set_cron_handler(self, handler: CronHandler) -> None:
         """Configure the recurring-score callback on the baton core."""

@@ -69,6 +69,10 @@ class DispatchConfig:
             deterministic tests; defaults to ``time.monotonic``.
         job_max_concurrent: Per-job ceilings for parallel-enabled jobs only.
         job_stagger_delay_ms: Per-job same-instrument stagger policy.
+        profile_loaded: Names of the instrument profiles the backend pool can
+            acquire, or None when nothing vouches for the pool (bare cores and
+            direct callers), in which case the baton's own registration decides.
+            A fallback is eligible only while it is in this set (#607).
         active_executions: Physical musician occupancy keyed by job/sheet, with
             the actual instrument/model acquired for that task. None preserves
             state-based behavior for direct and legacy callers.
@@ -82,6 +86,7 @@ class DispatchConfig:
     stagger_delay_ms: int = 0
     job_max_concurrent: dict[str, int] = field(default_factory=dict)
     job_stagger_delay_ms: dict[str, int] = field(default_factory=dict)
+    profile_loaded: frozenset[str] | None = None
     active_executions: dict[
         tuple[str, int], tuple[str, str | None]
     ] | None = None
@@ -212,6 +217,42 @@ def _reorder_chain(
     )
 
 
+def _route_available(
+    baton: BatonCore,
+    instrument: str,
+    config: DispatchConfig,
+) -> bool:
+    """Whether a fallback route may be chosen at all: loaded, usable, healthy.
+
+    One predicate for every dispatch-time mover. With a profile authority bound,
+    the profile must be loaded (an auto-registered name is not an installed
+    one); without one, the baton's own registration vouches.
+    """
+    if config.profile_loaded is not None:
+        if instrument not in config.profile_loaded:
+            return False
+    elif instrument not in baton._instruments:
+        return False
+    return (
+        instrument not in config.rate_limited_instruments
+        and instrument not in config.open_circuit_breakers
+    )
+
+
+def _route_full(
+    instrument: str,
+    model: str | None,
+    config: DispatchConfig,
+    model_running: dict[str, int],
+) -> bool:
+    """Whether a route has no free slot. A model cap outranks the instrument cap."""
+    key = f"{instrument}:{model}" if model else instrument
+    limit = config.model_concurrency.get(key)
+    if limit is None:
+        limit = config.instrument_concurrency.get(instrument)
+    return limit is not None and model_running.get(key, 0) >= limit
+
+
 def _running_index(sheet: SheetExecutionState, chain: list[tuple[str, dict[str, Any]]]) -> int:
     """Position, in the authored chain, of the route the sheet currently stands on."""
     running = (sheet.instrument_name or "", sheet.model)
@@ -246,18 +287,9 @@ def _capacity_fallback(
     for index, (instrument, entry_config) in enumerate(chain):
         if index == running_index:
             continue
-        if (
-            instrument not in baton._instruments
-            or instrument in config.rate_limited_instruments
-            or instrument in config.open_circuit_breakers
-        ):
+        if not _route_available(baton, instrument, config):
             continue
-        model = _entry_model(entry_config)
-        key = f"{instrument}:{model}" if model else instrument
-        limit = config.model_concurrency.get(key)
-        if limit is None:
-            limit = config.instrument_concurrency.get(instrument)
-        if limit is not None and model_running.get(key, 0) >= limit:
+        if _route_full(instrument, _entry_model(entry_config), config, model_running):
             continue
         _reorder_chain(sheet, chain, index, reason="capacity")
         return True
@@ -265,7 +297,10 @@ def _capacity_fallback(
 
 
 def _balance_chain(
-    sheet: SheetExecutionState, config: DispatchConfig, model_running: dict[str, int],
+    baton: BatonCore,
+    sheet: SheetExecutionState,
+    config: DispatchConfig,
+    model_running: dict[str, int],
 ) -> None:
     """Rotate the sheet's chain so the least-loaded entry is its primary.
 
@@ -283,10 +318,7 @@ def _balance_chain(
     running_index = _running_index(sheet, chain)
     usable = [
         (i, inst, cfg) for i, (inst, cfg) in enumerate(chain)
-        if i == running_index or (
-            inst not in config.rate_limited_instruments
-            and inst not in config.open_circuit_breakers
-        )
+        if i == running_index or _route_available(baton, inst, config)
     ]
     best_i, _, _ = min(
         usable,
@@ -440,7 +472,7 @@ async def dispatch_ready(
             # sheet that already ran (or fell back) keeps its route; the
             # choice is recorded in the fallback history as "balance".
             if sheet.balance_chain and _is_fresh(sheet) and sheet.fallback_chain:
-                _balance_chain(sheet, config, model_running)
+                _balance_chain(baton, sheet, config, model_running)
 
             # Check per-model concurrency (falls back to per-instrument)
             instrument = sheet.instrument_name or ""
