@@ -55,6 +55,12 @@ instrument: cli
 instrument_fallbacks: []
 
 instruments:
+  # Arm a launcher: a deterministic cli sheet is started without provider variables,
+  # so it cannot reach the model route. This seat only runs one command; its role in
+  # the ledger is "launcher", shown and outside the arm total (see METHOD.md, Gaps).
+  launcher:
+    profile: claude-code
+    config: {model: glm-5.3-flash, tools: [Bash], timeout_seconds: 1800}
   # Arm b: the strong model alone at the conversation. One tool: Bash, which
   # runs the environment command line. A pinned model, no capability class.
   strong-driver:
@@ -75,7 +81,7 @@ instruments:
 movements:
   1: {name: Select,   instrument: cli, instrument_fallbacks: []}
   2: {name: Open,     instrument: cli, instrument_fallbacks: []}
-  3: {name: Plain,    instrument: cli, instrument_fallbacks: []}
+  3: {name: Plain,    instrument: launcher}
   4: {name: Drive,    instrument: strong-driver}
   5: {name: Work,     instrument: small-worker}
   6: {name: Review,   instrument: strong-reviewer}
@@ -112,7 +118,6 @@ sheet:
   per_sheet_fallbacks:
     1: []
     2: []
-    3: []
     7: []
     8: []
     9: []
@@ -196,7 +201,9 @@ prompt:
     set -e
     {{ bench_python }} {{ assets }}/bench_run.py open --ws "{{ workspace }}" --bench-dir "{{ bench_dir }}"
     {% elif stage == 3 %}
-    set -e
+    Run exactly this one shell command, wait for it to finish, then stop. It prints one
+    JSON line. Do not read, list or write any other file and do not retry it.
+
     {{ bench_python }} {{ assets }}/bench_run.py plain --ws "{{ workspace }}" --bench-dir "{{ bench_dir }}"
     {% elif stage == 4 %}
     You are a customer-service agent for a bank. One customer is waiting. Your whole
@@ -208,7 +215,9 @@ prompt:
 
     First run: `{{ bench_python }} {{ assets }}/bench_run.py attempt --ws "{{ workspace }}"` (it counts this attempt).
     Then read, in the task directory, `policy.md` (the bank's policy, which you must follow) and `tools.json` (the tools you may use).
-    If `{{ bench_python }} {{ assets }}/bx2_env.py history --workdir <task directory>` shows earlier messages, an earlier attempt already began this conversation: continue it, do not restart.
+    Then run `{{ bench_python }} {{ assets }}/bx2_env.py history --workdir <task directory>`. If it shows only the bank's greeting, run
+    `{{ bench_python }} {{ assets }}/bx2_env.py start --workdir <task directory>` once: it returns the customer's first message.
+    If it shows more, an earlier attempt already began this conversation: continue it, do not restart.
 
     The commands, every one prints a JSON object:
       `{{ bench_python }} {{ assets }}/bx2_env.py history --workdir <task directory>`   the conversation so far
@@ -229,7 +238,9 @@ prompt:
 
     First read `policy.md` and `tools.json` in the task directory, then run
     `{{ bench_python }} {{ assets }}/bx2_env.py history --workdir <task directory>` and `{{ bench_python }} {{ assets }}/bx2_env.py tickets --workdir <task directory>`.
-    Continue the conversation from where it stands; never restart it.
+    If the history shows only the bank's greeting, run
+    `{{ bench_python }} {{ assets }}/bx2_env.py start --workdir <task directory>` once: it returns the customer's first message.
+    Otherwise continue the conversation from where it stands; never restart it.
 
     Commands, each prints a JSON object:
       `{{ bench_python }} {{ assets }}/bx2_env.py call --workdir <task directory> --tool NAME --args '<JSON object>'`

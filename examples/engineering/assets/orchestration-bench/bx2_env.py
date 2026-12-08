@@ -12,8 +12,9 @@ Runs under the benchmark's own Python 3.12 environment. Every command prints one
 JSON object on stdout.
 
     open    --bench-dir D --task-id T --workdir W [--seed S --user-model M]
-            builds the task, writes the policy and tool list, plays the scripted
-            greeting and the customer's first message.
+            builds the task, writes the policy and tool list and the scripted
+            greeting. Calls no model, so a deterministic sheet can run it.
+    start   --workdir W                 the customer's first message (one model call)
     tools   --workdir W                 policy and tool list again
     call    --workdir W --tool NAME --args JSON
             one agent tool call; returns the tool's output
@@ -191,13 +192,23 @@ def cmd_open(a) -> dict:
     (w / "policy.md").write_text(orch.environment.get_policy())
     tools = _tool_list(orch.environment)
     (w / "tools.json").write_text(json.dumps(tools, indent=1))
-    first = _user_turn(orch, meta, w, greeting)
     meta["setup_seconds"] = time.monotonic() - t0
     (w / "meta.json").write_text(json.dumps(meta))
-    if first["ended"]:
-        _mark_ended(w, first["termination"])
     return {"task_id": a.task_id, "policy_file": "policy.md", "tools_file": "tools.json",
-            "tool_count": len(tools), "customer": first["text"], "ended": first["ended"]}
+            "tool_count": len(tools), "started": False}
+
+
+def cmd_start(a) -> dict:
+    w = Path(a.workdir)
+    meta = _load_meta(w)
+    lines = _read_lines(w / "transcript.jsonl")
+    if len(lines) != 1:
+        return {"error": "already started; run history to read the conversation"}
+    cfg, task, orch = _build(meta)
+    out = _user_turn(orch, meta, w, _msg_from_dict(lines[0]))
+    if out["ended"]:
+        _mark_ended(w, out["termination"])
+    return {"customer": out["text"], "ended": out["ended"]}
 
 
 def cmd_tools(a) -> dict:
@@ -368,7 +379,7 @@ def main(argv=None) -> int:
     p.add_argument("--agent-model", default=T.DEFAULT_AGENT_MODEL)
     p.add_argument("--user-model", default=T.DEFAULT_USER_MODEL)
     p.add_argument("--review", action="store_true", help="hold state-changing calls for a reviewer")
-    for n in ("tools", "call", "say", "finish", "history", "tickets", "decide"):
+    for n in ("tools", "start", "call", "say", "finish", "history", "tickets", "decide"):
         q = sub.add_parser(n)
         q.add_argument("--workdir", required=True)
         if n == "call":
@@ -381,7 +392,7 @@ def main(argv=None) -> int:
             q.add_argument("--verdict", choices=("approve", "reject"), required=True)
             q.add_argument("--note", default="")
     a = ap.parse_args(argv)
-    out = {"open": cmd_open, "tools": cmd_tools, "call": cmd_call, "say": cmd_say, "finish": cmd_finish,
+    out = {"open": cmd_open, "tools": cmd_tools, "start": cmd_start, "call": cmd_call, "say": cmd_say, "finish": cmd_finish,
            "history": cmd_history, "tickets": cmd_tickets, "decide": cmd_decide}[a.cmd](a)
     print(json.dumps(out))
     return 0

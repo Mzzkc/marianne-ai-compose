@@ -31,6 +31,8 @@ SCHEMA_VERSION = 1
 UNKNOWN = "UNKNOWN"
 VERDICTS = ("solved", "failed", "no_verdict")
 USER_SIM_ROLE = "user_sim"  # a treatment, shown per row but outside the arm total
+LAUNCHER_ROLE = "launcher"  # a sheet that only starts the harness: shown, outside the arm total
+OUTSIDE_ARM_ROLES = (USER_SIM_ROLE, LAUNCHER_ROLE)
 TOKEN_CLASSES = ("input", "output", "cached")
 
 # Shadow credits per 10,000 tokens: (fresh input, cached input, output). Published
@@ -145,7 +147,7 @@ def make_row(
     if verdict == "no_verdict" and not reason:
         reason = "no verdict was produced"
     norm = [_norm_route(r) for r in (routes or [])]
-    arm_routes = [r for r in norm if r["role"] != USER_SIM_ROLE]
+    arm_routes = [r for r in norm if r["role"] not in OUTSIDE_ARM_ROLES]
     totals = {
         "input": sum_tokens(r["input_tokens"] for r in arm_routes),
         "output": sum_tokens(r["output_tokens"] for r in arm_routes),

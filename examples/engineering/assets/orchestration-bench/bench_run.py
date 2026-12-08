@@ -111,7 +111,12 @@ def cmd_plain(a) -> dict:
     cur = _read(ws, "current.json")
     res = T.run_plain(a.bench_dir, cur["task_id"], str(ws / "tasks" / cur["task_id"]),
                       {"agent_model": AGENT_MODEL["a"], "user_model": T.DEFAULT_USER_MODEL, "seed": tl["seed"]})
-    _write(ws, f"results/{cur['task_id']}.json", T._result_json(res))
+    out = T._result_json(res)
+    # The sheet that started this step is a model call too (a cli sheet cannot reach the
+    # router); its usage is not reported to the score, so it is recorded as UNKNOWN.
+    out["routes"].append({"route": "marianne:claude-code", "model": "glm-5.3-flash", "role": "launcher",
+                          "input_tokens": None, "output_tokens": None, "cached_tokens": None, "calls": None})
+    _write(ws, f"results/{cur['task_id']}.json", out)
     return {"task_id": cur["task_id"], "verdict": res.verdict}
 
 
