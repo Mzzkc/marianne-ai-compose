@@ -1518,6 +1518,15 @@ def _format_dispatch_wait_entry(entry: dict[str, Any]) -> str:
         model_key = details.get("model_key") or "model"
         peer = details.get("peer_sheet")
         holder = f" by sheet {peer}" if peer is not None else ""
+        # The sheet stands on ``full_route``, which has no slot; every other
+        # route it could borrow is a model its group holds. Either one ending
+        # frees it, so name both.
+        full_route = details.get("full_route")
+        if full_route:
+            return (
+                f"waiting for {full_route} to free, or for a distinct model: "
+                f"{model_key} is held{holder}"
+            )
         return f"waiting for a distinct model: {model_key} is held{holder}"
     if reason == "stagger":
         instrument = details.get("instrument", "instrument")

@@ -203,7 +203,12 @@ async def test_capacity_move_never_lands_on_a_group_peers_model(tmp_path: Path) 
     _, judge = await dispatch(b, c)
     assert judge == [], "the judge's head a is occupied and b is the maker's model"
     assert sheets[2].dispatch_blocked_reason == "model_independence"
-    assert sheets[2].dispatch_blocked_details["peer_sheet"] == 1
+    assert sheets[2].dispatch_blocked_details == {
+        "model_key": "b",  # the route the capacity mover was refused
+        "peer_job": "j",
+        "peer_sheet": 1,
+        "full_route": "a",  # the route the sheet stands on and waits for
+    }, sheets[2].dispatch_blocked_details
     assert route(sheets[2]) == ("p", "a"), "waiting does not rewrite the authored route"
 
     assert c.active_executions is not None
@@ -339,6 +344,45 @@ async def test_undeclared_balance_keeps_its_idle_head(tmp_path: Path) -> None:
     _, calls = await dispatch(b, c)
     assert [call[2:4] for call in calls] == [("q", "b")], calls
     assert not judge.instrument_fallback_history
+
+
+def _labels(sheet: Any) -> tuple[str | None, str]:
+    from marianne.cli.commands.diagnose import _format_dispatch_wait_entry
+    from marianne.cli.commands.status import format_dispatch_wait
+
+    diagnose = _format_dispatch_wait_entry(
+        {
+            "dispatch_blocked_reason": sheet.dispatch_blocked_reason,
+            "dispatch_blocked_details": sheet.dispatch_blocked_details,
+        }
+    )
+    return format_dispatch_wait(sheet), diagnose
+
+
+async def test_status_names_the_held_model_and_its_holder(tmp_path: Path) -> None:
+    """Head taken: `mzt status` and `mzt diagnose` say which model is held and by whom."""
+    b, sheets = _pair(tmp_path, declared=True)
+    c = config(model_concurrency={"p:a": 1, "q:b": 2})
+    await dispatch(b, c)
+    await _maker_succeeds(b)
+    _, judge = await dispatch(b, c)
+    assert judge == []
+    assert _labels(sheets[2]) == (
+        "waiting for a distinct model: b is held by sheet 1",
+        "waiting for a distinct model: b is held by sheet 1",
+    )
+
+
+async def test_status_names_the_full_route_and_the_barred_alternative(tmp_path: Path) -> None:
+    """Own route full, alternative barred: both waits are named, since either one ends it."""
+    b, sheets = _same_order_pair(tmp_path, declared=True)
+    c = config(model_concurrency={"p:a": 1, "q:b": 2})
+    await dispatch(b, c)
+    await _maker_succeeds(b)
+    _, judge = await dispatch(b, c)
+    assert judge == []
+    expected = "waiting for a to free, or for a distinct model: b is held by sheet 1"
+    assert _labels(sheets[2]) == (expected, expected)
 
 
 async def test_a_reopened_peer_still_holds_the_model_it_ran_on(tmp_path: Path) -> None:
