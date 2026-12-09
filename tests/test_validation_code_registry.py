@@ -55,3 +55,9 @@ def test_known_suppression_severities_are_total_over_checks() -> None:
     primary = {check.check_id: check.severity for check in create_default_checks()}
     for code, severity in primary.items():
         assert known.get(code) == severity, f"{code} missing or mistiered in known map"
+
+
+def test_reset_timezone_warning_is_registered_once() -> None:
+    codes = [check.check_id for check in create_default_checks()]
+    assert codes.count("V353") == 1
+    assert _known_suppression_severities()["V353"] == ValidationSeverity.WARNING

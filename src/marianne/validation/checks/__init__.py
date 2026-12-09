@@ -83,12 +83,14 @@ from marianne.validation.checks.reserved import (
     EnabledSettingsWarningCheck,
     ReservedKeyUseCheck,
 )
+from marianne.validation.checks.reset_timezone import ResetTimezoneCheck
 from marianne.validation.checks.techniques import (
     TechniqueMcpInstrumentCheck,
     TechniqueSkillPathCheck,
 )
 
 __all__ = [
+    "ResetTimezoneCheck",
     "MemoryAccessInvalidCheck",
     "MemoryCamSettingsCheck",
     "MemoryCapsInvalidCheck",
