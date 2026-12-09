@@ -25,8 +25,11 @@ LAST = {"model": "model-c", "effort": "medium", "tools": ["search"]}
 
 def _sheet(num: int = 1) -> SheetExecutionState:
     return SheetExecutionState(
-        sheet_num=num, instrument_name="primary", model="model-a",
-        primary_config=PRIMARY.copy(), fallback_chain=["first", "last"],
+        sheet_num=num,
+        instrument_name="primary",
+        model="model-a",
+        primary_config=PRIMARY.copy(),
+        fallback_chain=["first", "last"],
         fallback_configs=[FIRST.copy(), LAST.copy()],
     )
 
@@ -45,7 +48,8 @@ def _setup(*sheets: SheetExecutionState) -> tuple[BatonCore, DispatchConfig]:
 
 
 async def _dispatch(
-    baton: BatonCore, config: DispatchConfig,
+    baton: BatonCore,
+    config: DispatchConfig,
 ) -> tuple[DispatchResult, list[tuple[str, int, str | None, dict[str, Any]]]]:
     calls: list[tuple[str, int, str | None, dict[str, Any]]] = []
 
@@ -75,9 +79,12 @@ async def test_all_fallbacks_full_waits_without_reordering() -> None:
     baton, config = _setup(sheet)
     config.model_concurrency.update({"first:model-b": 1, "last:model-c": 1})
     assert config.active_executions is not None
-    config.active_executions.update({
-        ("occupied", 2): ("first", "model-b"), ("occupied", 3): ("last", "model-c"),
-    })
+    config.active_executions.update(
+        {
+            ("occupied", 2): ("first", "model-b"),
+            ("occupied", 3): ("last", "model-c"),
+        }
+    )
     result, calls = await _dispatch(baton, config)
     assert result.dispatched_count == 0 and not calls
     assert sheet.instrument_name == "primary"
@@ -86,20 +93,25 @@ async def test_all_fallbacks_full_waits_without_reordering() -> None:
     assert sheet.primary_config == PRIMARY
     assert not sheet.instrument_fallback_history
     assert sheet.dispatch_blocked_details == {
-        "instrument": "primary", "model_key": "primary:model-a",
-        "model_count": 1, "model_limit": 1,
+        "instrument": "primary",
+        "model_key": "primary:model-a",
+        "model_count": 1,
+        "model_limit": 1,
     }
 
 
 async def test_explicit_empty_per_sheet_chain_never_moves(tmp_path: Path) -> None:
-    job = JobConfig.model_validate({
-        "name": "isolated", "workspace": str(tmp_path), "instrument": "primary",
-        "instruments": {"primary": {"profile": "primary", "config": PRIMARY}},
-        "instrument_fallbacks": ["first"],
-        "sheet": {"size": 1, "total_items": 2,
-                  "per_sheet_fallbacks": {2: []}},
-        "prompt": {"template": "work {{ sheet_num }}"},
-    })
+    job = JobConfig.model_validate(
+        {
+            "name": "isolated",
+            "workspace": str(tmp_path),
+            "instrument": "primary",
+            "instruments": {"primary": {"profile": "primary", "config": PRIMARY}},
+            "instrument_fallbacks": ["first"],
+            "sheet": {"size": 1, "total_items": 2, "per_sheet_fallbacks": {2: []}},
+            "prompt": {"template": "work {{ sheet_num }}"},
+        }
+    )
     states = sheets_to_execution_states(build_sheets(job))
     assert states[1].fallback_chain == ["first"]
     sheet = states[2]
@@ -231,7 +243,8 @@ async def test_successful_capacity_dispatch_clears_previous_wait() -> None:
 
 @pytest.mark.parametrize("view", ["detail", "compact", "waits"])
 def test_status_human_shows_model_capacity_wait(
-    monkeypatch: pytest.MonkeyPatch, view: str,
+    monkeypatch: pytest.MonkeyPatch,
+    view: str,
 ) -> None:
     """All human sheet views expose the model and its occupied capacity."""
     import importlib
@@ -243,15 +256,23 @@ def test_status_human_shows_model_capacity_wait(
     output = StringIO()
     monkeypatch.setattr(status_module, "console", Console(file=output, width=160))
     state = CheckpointState(
-        job_id="capacity-wait", job_name="Capacity Wait", total_sheets=1,
+        job_id="capacity-wait",
+        job_name="Capacity Wait",
+        total_sheets=1,
         status=JobStatus.RUNNING,
-        sheets={1: SheetState(
-            sheet_num=1, status=SheetStatus.PENDING, instrument_name="primary",
-            dispatch_blocked_reason="model_concurrency",
-            dispatch_blocked_details={
-                "model_key": "primary:model-a", "model_count": 1, "model_limit": 1,
-            },
-        )},
+        sheets={
+            1: SheetState(
+                sheet_num=1,
+                status=SheetStatus.PENDING,
+                instrument_name="primary",
+                dispatch_blocked_reason="model_concurrency",
+                dispatch_blocked_details={
+                    "model_key": "primary:model-a",
+                    "model_count": 1,
+                    "model_limit": 1,
+                },
+            )
+        },
     )
     render = {
         "detail": status_module._output_status_rich,
