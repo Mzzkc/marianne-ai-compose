@@ -39,7 +39,8 @@ gate --checks FILE --source-cmd CMD --twin-run CMD [--corpus DIR]
        excluded from every count: a check that cannot agree with itself
        cannot judge a rewrite. It may not count toward the oracle until
        repaired, or removed with a ``check_id TAB flaky TAB reason``
-       disposition.
+       disposition — which the gate accepts ONLY for a check it judged FLAKY
+       itself; on any other check that row is an input error, never a pardon.
     2. Twin identity: the gate refuses a twin that IS the source — a twin
        run line that names the source build (same command, or a different
        spelling resolving to the same file), or a twin whose observable
@@ -49,8 +50,11 @@ gate --checks FILE --source-cmd CMD --twin-run CMD [--corpus DIR]
        own invocation — the probe (never the check) drives source and twin,
        and a divergence in exit status or either stream makes that check
        ``TWIN-INVALID``: the twin misbehaves where this check looks, and the
-       check is not judged. A row without a probe is classified but reported
-       ``NO-PROBE`` so an unverified row is visible, never assumed sound.
+       check is not judged. A row without a probe is ``UNVERIFIED`` if it
+       fails on the twin: the gate was never shown how that check drives the
+       build, so it cannot say whether the check judges text or the twin
+       misbehaves — it refuses to guess, blocks the marker, and asks for the
+       probe. (A row without a probe that PASSES on the twin is PORTABLE.)
     4. Classification:
 
       PORTABLE     passes on both builds
@@ -58,6 +62,8 @@ gate --checks FILE --source-cmd CMD --twin-run CMD [--corpus DIR]
       BROKEN       fails on the source on every run (not the gate's subject)
       FLAKY        mixed verdicts on the source across N runs
       TWIN-INVALID the twin diverged on this check's own invocation
+      UNVERIFIED   fails on the twin, no probe: the gate will not guess whose
+                   fault it is (add a probe; never counted, never clean)
 
     Before the checks run, the corpus (if given) is compared source vs twin
     on stdout, stderr AND exit status: any divergence makes the whole gate
@@ -67,13 +73,20 @@ gate --checks FILE --source-cmd CMD --twin-run CMD [--corpus DIR]
     ``source_twin_command: ""``), the gate writes this record instead of
     running, and exits 3 — a recorded named weakness, never a silent pass.
     With --marker, a clean gate (no listed TEXT-BOUND, no BROKEN, no FLAKY,
-    no TWIN-INVALID) writes the marker; anything else writes nothing.
+    no TWIN-INVALID, no UNVERIFIED) writes the marker; anything else writes
+    nothing. Exit 1 when checks remain to repair; 2 when the twin or the
+    inputs are at fault.
 
 selftest
-    Fifteen controls, each in its own scratch tree, covering: the two twin
-    identity refusals, per-check TWIN-INVALID on an uncovered divergence,
-    the flake rule, f-string / nested-quote / multi-file / format-string
-    twinning, stderr divergence, the honest-stdout-identical twin, custom
+    Twenty-one controls, each with one mutation that must turn it red by
+    name, and every control name unique — the count printed on the last line
+    is the number of distinct names, computed two ways that must agree,
+    never typed. They cover: the two twin-identity refusals (run line,
+    observable text), per-check TWIN-INVALID on an uncovered divergence, an
+    unprobed failing row refused as a verdict, the flake rule, a ``flaky``
+    row that is not a pardon, f-string / nested-quote / multi-file /
+    format-string twinning, the ``str % args`` message, the identity constant
+    left alone, stderr divergence, the honest stdout-identical twin, custom
     run lines under the same guards, the altered-nothing refusal, and the
     two TSV readers (three-column checks rows, ``flaky`` dispositions).
 
@@ -162,6 +175,10 @@ def _collect_constants(node: ast.AST, seen: set[int]) -> None:
             _collect_constants(arg, seen)
         if isinstance(node.func, ast.Attribute):
             _collect_constants(node.func.value, seen)
+    elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+        # `"... %d items" % n`: the template is the LEFT operand only. The
+        # right side is the values, never message text.
+        _collect_constants(node.left, seen)
 
 
 def _message_targets(tree: ast.AST) -> set[int]:
@@ -191,9 +208,32 @@ def _message_targets(tree: ast.AST) -> set[int]:
                 t for t in node.targets
                 if isinstance(t, ast.Name) and t.id.isupper()
             ]
-            if named:
+            if named and not _is_identity_name(tree, named[0].id):
                 _collect_constants(value, targets)
     return targets
+
+
+def _is_identity_name(tree: ast.AST, name: str) -> bool:
+    """True when a module constant's NAME is used as program identity.
+
+    A string that is compared (``MODE == "FAST"``), used as a subscript key
+    (``d[MODE]``) or tested for membership decides which code runs. Twinning
+    it changes behaviour — the twin takes another branch — so such a constant
+    is left exactly as written. Only the NAME is followed, within one module:
+    a constant compared in another file is not visible to a single-file pass,
+    and the corpus verification is the net for that case.
+    """
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Compare):
+            sides: list[ast.expr] = [node.left, *node.comparators]
+        elif isinstance(node, ast.Subscript):
+            sl = node.slice
+            sides = [sl.value if isinstance(sl, ast.Index) else sl]
+        else:
+            continue
+        if any(isinstance(x, ast.Name) and x.id == name for x in sides):
+            return True
+    return False
 
 
 def _twin_literals(tree: ast.AST) -> bool:
@@ -551,6 +591,24 @@ def gate(
         return 2
     print(f"TWIN-VERIFIED {detail}")
 
+    # A `flaky` disposition records that a check the flake screen judged
+    # FLAKY was repaired or removed, with a reason. It is evidence about a
+    # verdict the gate reached; it is not a pardon. On a check the screen did
+    # NOT judge flaky it would turn a deterministic text-bound check into
+    # "[remediated]", set listed=0 and write the marker — a silent pass bought
+    # with one word. Refuse it as an input error, naming the check.
+    judged_flaky = set(flaky_hits)
+    for check_id, (disp, _reason) in dispositions.items():
+        if disp == "flaky" and check_id not in judged_flaky:
+            print(
+                f"GATE-INPUT-ERROR disposition for {check_id} says `flaky` but "
+                f"the flake screen judged it not flaky ({flake_runs} runs); a "
+                f"`flaky` row may only record a check the gate itself judged "
+                f"FLAKY — rewrite the check to observe an outcome, or tag it "
+                f"source-internal/target-form with what it pins"
+            )
+            return 2
+
     # ── 3+4. Per-check twin verification, then classification.
     counts = {"PORTABLE": 0, "TEXT-BOUND": 0, "BROKEN": 0}
     rem_disp = {"source-internal": 0, "target-form": 0}
@@ -601,10 +659,10 @@ def gate(
                 )
                 continue
         else:
-            unverified += 1
             print(
                 f"NO-PROBE {check_id} twin not verified on this check's "
-                f"invocation (no probe column) — classified by verdict alone"
+                f"invocation (no probe column) — it will be judged by its "
+                f"verdict alone only if it PASSES on the twin"
             )
         twin_cmd = command.replace("$UNDER_TEST_RUN", twin_run)
         try:
@@ -614,6 +672,20 @@ def gate(
         if t_rc == 0:
             counts["PORTABLE"] += 1
             print(f"PORTABLE {check_id}")
+        elif probe is None:
+            # Fails on the twin and was never verified on its own invocation:
+            # the gate cannot tell a text-judging check from a misbehaving
+            # twin, so it must not blame the check. This is the one outcome
+            # the twin gate refuses to guess at.
+            unverified += 1
+            print(
+                f"UNVERIFIED {check_id} fails on the twin and has no probe — "
+                f"the gate cannot say whether the check judges text or the "
+                f"twin misbehaves here. Add the probe column (the check's own "
+                f"arguments and stdin, driving $UNDER_TEST_RUN, printing what "
+                f"the build does) and rerun; do NOT rewrite the check yet"
+            )
+            continue
         elif check_id in dispositions:
             disp, _ = dispositions[check_id]
             rem_disp[disp] = rem_disp.get(disp, 0) + 1
@@ -646,6 +718,7 @@ def gate(
         and counts["BROKEN"] == 0
         and flaky_kept == 0
         and twin_invalid == 0
+        and unverified == 0
     )
     flaky_names = ", ".join(flaky_list)
     print(
@@ -730,6 +803,25 @@ BRACE_LITERAL = "counted {name} entries: {n} total"
 FSTRING_FIRST_CHUNK = "item 'total' has "
 FSTRING_SECOND_CHUNK = " entries, limit "
 
+# A message that is a % OPERAND, not an argument: the literal sits on the left
+# of `str % args`, the most common stdlib logging / printf spelling.
+PERCENT_OPERATOR_SOURCE = '''\
+import sys
+print("processed input successfully: %d words" % len(sys.stdin.read().split()))
+'''
+PERCENT_OPERATOR_LITERAL = "processed input successfully: %d words"
+
+# A module constant that is program IDENTITY, not a message: it is compared,
+# so twinning it changes which branch runs.
+IDENTITY_CONSTANT_SOURCE = '''\
+import sys
+MODE = "FAST"
+if MODE == "FAST":
+    print("ran in fast mode")
+else:
+    print("ran in slow mode")
+'''
+
 BANNER_SOURCE = '''\
 #!/usr/bin/env python3
 import sys
@@ -750,6 +842,10 @@ CHECK_GREP = 'out=$(echo "hello world" | $UNDER_TEST_RUN 2>&1); echo "$out" | gr
 CHECK_EXIT_OK = 'echo hello | $UNDER_TEST_RUN >/dev/null 2>&1; test $? -eq 0'
 CHECK_EXIT_USAGE = '$UNDER_TEST_RUN unexpected </dev/null >/dev/null 2>&1; test $? -eq 2'
 PROBE_USAGE = '$UNDER_TEST_RUN unexpected </dev/null >/dev/null 2>&1; echo "probe rc=$?"'
+# the probe for the text-grepping check: drives the build exactly as the
+# check does, and prints what the build printed (so the gate compares the
+# twin's TEXT on that invocation, not the check's own verdict)
+PROBE_GREP = 'echo "hello world" | $UNDER_TEST_RUN 2>&1'
 
 
 def _gate_stdout(**kwargs) -> tuple[str, int]:
@@ -770,9 +866,22 @@ def _str_constants(tree: ast.AST) -> list[str]:
 
 
 def selftest() -> int:
+    import contextlib
+    import io
+
     failures: list[str] = []
+    calls = 0            # every check() invocation
+    names: list[str] = []  # every name, duplicates included
 
     def check(name: str, cond: bool, detail: str = "") -> None:
+        # One control, one name. A name printed twice lets a gutted control
+        # hide behind a healthy one that shares its name, and "N controls"
+        # then names no fixed set. Counted two independent ways: a reused
+        # name fails HERE, and the summary line compares calls with distinct
+        # names, so a removed guard still cannot report a clean count.
+        nonlocal calls
+        calls += 1
+        names.append(name)
         if cond:
             print(f"PASS {name}")
         else:
@@ -801,22 +910,29 @@ def selftest() -> int:
             twin_run = f"python3 {twin_dir}/src/cli.py"
 
             # ── 7 multi-file-tree: every file altered, twin reads differently
-            altered_line = "PREPARED twin"
+            # AND behaves the same on the corpus. ONE control: a tree that is
+            # only partly altered can still read differently, so "differs" is
+            # not enough and "files exist" is not enough — each of the three
+            # files must differ from its source.
+            per_file = {}
+            for name in ("cli.py", "messages.py", "fmt.py"):
+                per_file[name] = (
+                    (src / "src" / name).read_text()
+                    != (twin_dir / "src" / name).read_text()
+                )
             s_out, _, _ = _run(source_cmd, b"hello world foo\n")
             t_out, _, _ = _run(twin_run, b"hello world foo\n")
+            ok, detail = verify(source_cmd, twin_run, corpus)
             check(
                 "multi-file-tree",
-                (twin_dir / "src" / "cli.py").exists()
-                and (twin_dir / "src" / "messages.py").exists()
-                and (twin_dir / "src" / "fmt.py").exists()
+                all(per_file.values())
                 and t_out != s_out
-                and _same_information(s_out, t_out),
-                f"twin tree incomplete or stdout not differently-rendered: {t_out!r}",
+                and _same_information(s_out, t_out)
+                and ok,
+                f"tree not fully twinned: altered={per_file} "
+                f"stdout-differs={t_out != s_out} verify={ok} ({detail}) "
+                f"stdout {t_out!r}",
             )
-
-            # ── behaviour preserved on the corpus, both streams
-            ok, detail = verify(source_cmd, twin_run, corpus)
-            check("multi-file-tree", ok, f"corpus verify failed: {detail}")
 
             # ── 5 fstring-interleaved-values: EVERY literal chunk transformed
             src_chunks = [
@@ -851,35 +967,62 @@ def selftest() -> int:
                 "nested-quote literal untouched in the twin",
             )
 
-            # ── 12 percent-format-kept-working: %s/%d verbatim, still formats
+            # ── 12/13 percent- and brace-format kept WORKING: the literal
+            # still transforms with every % conversion and {field} verbatim
+            # and IN ORDER, and executing the twin's logging/format calls
+            # raised nothing (the whole selftest ran the twin above).
             twin_fmt_consts = _str_constants(
                 ast.parse((twin_dir / "src" / "fmt.py").read_text())
             )
+            # The twin's fmt.py RAN above (gate + verify execute it) with a
+            # stdlib-logging %s/%d call and a .format() call; a template that
+            # no longer formats raises inside logging and loses output, which
+            # multi-file-tree's corpus verify would have refused. What these
+            # two controls add is the static half: the template in the twin
+            # still carries every conversion / field, verbatim and in order,
+            # and does still format when executed.
+            d_pct = _different(PERCENT_LITERAL)
+            d_br = _different(BRACE_LITERAL)
+            conv = re.findall(r"%[-#0 +]*\d*(?:\.\d+)?[hlL]?[diouxXeEfFgGcrsab]", d_pct)
+            fields = re.findall(r"\{[^{}]*\}", d_br)
+            # "still formats" means: it executes without raising and every
+            # value lands in its own slot. It does NOT mean the twin reads
+            # like the source — reading differently is what a twin is for.
+            try:
+                pct_out = d_pct % ("VALONE", 7)
+                pct_ok = "VALONE" in pct_out and "7" in pct_out
+            except (ValueError, TypeError, KeyError):
+                pct_ok = False
+            try:
+                br_out = d_br.format(name="VALONE", n=7)
+                br_ok = "VALONE" in br_out and "7" in br_out
+            except (KeyError, ValueError, IndexError):
+                br_ok = False
             check(
                 "percent-format-kept-working",
-                _different(PERCENT_LITERAL) in twin_fmt_consts
+                d_pct in twin_fmt_consts
                 and PERCENT_LITERAL not in twin_fmt_consts
-                and "%s" in _different(PERCENT_LITERAL)
-                and "%d" in _different(PERCENT_LITERAL),
-                f"percent literal wrong in twin: {twin_fmt_consts!r}",
+                and conv == ["%s", "%d"]
+                and pct_ok,
+                f"percent literal wrong in twin: {twin_fmt_consts!r}; "
+                f"conversions kept={conv} formats={pct_ok}",
             )
-
-            # ── 13 brace-format-kept-working: {field}s verbatim, in order
-            d = _different(BRACE_LITERAL)
             check(
                 "brace-format-kept-working",
-                d in twin_fmt_consts
+                d_br in twin_fmt_consts
                 and BRACE_LITERAL not in twin_fmt_consts
-                and d.index("{name}") < d.index("{n}"),
-                f"brace literal wrong in twin: {twin_fmt_consts!r}",
+                and fields == ["{name}", "{n}"]
+                and br_ok,
+                f"brace literal wrong in twin: {twin_fmt_consts!r}; "
+                f"fields kept={fields} formats={br_ok}",
             )
 
             # ── the honest default twin through the whole gate
             checks = root / "04b-checks.tsv"
             checks.write_text(
-                f"chk-grep\t{CHECK_GREP}\n"
-                f"chk-exit-ok\t{CHECK_EXIT_OK}\n"
-                f"chk-exit-usage\t{CHECK_EXIT_USAGE}\n",
+                f"chk-grep\t{CHECK_GREP}\t{PROBE_GREP}\n"
+                f"chk-exit-ok\t{CHECK_EXIT_OK}\t{CHECK_EXIT_OK}\n"
+                f"chk-exit-usage\t{CHECK_EXIT_USAGE}\t{PROBE_USAGE}\n",
                 encoding="utf-8",
             )
             marker = root / "03t-twin-clear.txt"
@@ -892,13 +1035,13 @@ def selftest() -> int:
                 "TEXT-BOUND chk-grep" in text
                 and "PORTABLE chk-exit-ok" in text
                 and "PORTABLE chk-exit-usage" in text
-                and "TWIN-INVALID" not in text,
-                f"gate misclassified the honest twin:\n{text}",
-            )
-            check(
-                "honest-twin-classified",
-                grc == 1 and not marker.exists(),
-                f"gate rc={grc}, marker={marker.exists()} with a listed TEXT-BOUND",
+                and "TWIN-INVALID" not in text
+                and "NO-PROBE" not in text
+                and "UNVERIFIED" not in text
+                and grc == 1
+                and not marker.exists(),
+                f"gate misclassified the honest twin (rc={grc}, "
+                f"marker={marker.exists()}):\n{text}",
             )
 
             # ── 1 twin-run-line-equals-source-refused (exact and re-spelled)
@@ -918,18 +1061,25 @@ def selftest() -> int:
                 f"exact: rc={rc} {text[:120]!r}; abs: rc={rc2} {text2[:120]!r}",
             )
 
-            # ── 10 custom-twin-same-guards: a differently-spelled run line
-            # naming the source file is refused by the path resolution
-            respelled = "python3 ./src/cli.py"
+            # ── 10 custom-twin-same-guards: a run line the agent WROTE (it did
+            # not come from prepare) that names the source file under another
+            # spelling must be refused BY THE RUN-LINE GUARD. The twin must
+            # read DIFFERENTLY, or the text guard (control 2) would refuse it
+            # instead and this control would pass without proving anything.
+            # So: source = the twin (reads reversed), "custom twin" = a
+            # re-spelled path to that same twin. Only the run-line guard can
+            # catch it.
+            respelled = f"python3 {twin_dir}/./src/cli.py"
             text, rc = _gate_stdout(
-                checks=checks, source_cmd=source_cmd, twin_run=respelled,
+                checks=checks, source_cmd=twin_run, twin_run=respelled,
                 corpus=corpus, weakness=None, marker=marker, timeout=30.0,
             )
             check(
                 "custom-twin-same-guards",
-                rc == 2 and "names the source build" in text
-                and "resolves to the same file" in text,
-                f"rc={rc}, output {text[:160]!r}",
+                rc == 2
+                and "names the source build (resolves to the same file" in text
+                and "reads identically" not in text,
+                f"rc={rc}, output {text[:200]!r}",
             )
 
             # ── 2 twin-text-identical-refused: an untouched copy at a new path
@@ -1053,15 +1203,68 @@ def selftest() -> int:
             )
             os.chdir(src)
 
+            # ── 16 percent-operator-message-twinned: when `str % args` is
+            # the ONLY message, the literal must still be twinned. On the
+            # pushed tip this printed PREPARED (0/1 files altered) and handed
+            # back the source itself.
+            pop_src = root / "pop"
+            (pop_src / "src").mkdir(parents=True)
+            (pop_src / "src" / "app.py").write_text(PERCENT_OPERATOR_SOURCE)
+            with contextlib.redirect_stdout(io.StringIO()) as pbuf:
+                prc = prepare(pop_src, root / "pop-twin")
+            pop_file = root / "pop-twin" / "src" / "app.py"
+            # read the twin only if prepare made one; otherwise the assertion
+            # fails and NAMES the refusal instead of the control crashing
+            pop_twin = pop_file.read_text() if pop_file.exists() else ""
+            pop_run = f"python3 {pop_file}"
+            pop_source_cmd = f"python3 {pop_src / 'src' / 'app.py'}"
+            ps_out, _, _ = _run(pop_source_cmd, b"hello world foo\n")
+            pt_out, _, _ = _run(pop_run, b"hello world foo\n") if prc == 0 else ("", "", 1)
+            check(
+                "percent-operator-message-twinned",
+                prc == 0
+                and _different(PERCENT_OPERATOR_LITERAL) in pop_twin
+                and PERCENT_OPERATOR_LITERAL not in pop_twin
+                and pt_out != ps_out
+                and _same_information(ps_out, pt_out),
+                f"rc={prc} `% str` message not twinned or twin refused: "
+                f"prepare said {pbuf.getvalue().strip()[:90]!r}; twin {pop_twin!r}",
+
+            )
+
+            # ── 17 identity-constant-untouched: a constant that is COMPARED
+            # is program identity. Twinning it sends the twin down another
+            # branch (behaviour change). It must be left exactly as written.
+            idn_src = root / "ident"
+            (idn_src / "src").mkdir(parents=True)
+            (idn_src / "src" / "app.py").write_text(IDENTITY_CONSTANT_SOURCE)
+            with contextlib.redirect_stdout(io.StringIO()) as ibuf:
+                irc = prepare(idn_src, root / "ident-twin")
+            idn_file = root / "ident-twin" / "src" / "app.py"
+            idn_twin = idn_file.read_text() if idn_file.exists() else ""
+            src_i, _, _ = _run(f"python3 {idn_src / 'src' / 'app.py'}", b"")
+            twin_i, _, _ = _run(f"python3 {idn_file}", b"") if irc == 0 else ("", "", 1)
+            # The assertion: the constant is untouched, AND the twin took the
+            # SAME branch as the source. The messages themselves are honestly
+            # twinned (reversed), so compare the branch, not the bytes.
+            check(
+                "identity-constant-untouched",
+                irc == 0
+                and "MODE = 'FAST'" in idn_twin
+                and "MODE = 'TSAF'" not in idn_twin
+                and _same_information(src_i, twin_i)
+                and src_i.split()[-2:] == ["fast", "mode"]
+                and sorted(twin_i.strip()) == sorted(src_i.strip()),
+                f"rc={irc} identity constant twinned; twin took the other "
+                f"branch: {twin_i!r} vs source {src_i!r} — {idn_twin!r}",
+            )
+
             # ── 11 prepare-nothing-altered-refused
             quiet_src = root / "quiet"
             (quiet_src / "src").mkdir(parents=True)
             (quiet_src / "src" / "quiet.py").write_text(
                 "import sys\nsys.exit(0)\n"
             )
-            import contextlib
-            import io
-
             qbuf = io.StringIO()
             qdir = root / "quiet-twin"
             with contextlib.redirect_stdout(qbuf):
@@ -1071,6 +1274,68 @@ def selftest() -> int:
                 qrc == 2 and "PREPARE-FAIL" in qbuf.getvalue()
                 and not qdir.exists(),
                 f"rc={qrc}, out={qbuf.getvalue()!r}, exists={qdir.exists()}",
+            )
+
+            # ── 18 flaky-disposition-is-not-a-pardon: a `flaky` row on a
+            # check the flake screen did NOT judge flaky (it is deterministic
+            # and text-bound) must not clear the gate. On the working tree it
+            # printed "[remediated: flaky]", set listed=0, counted it nowhere
+            # and WROTE THE MARKER — a text-bound check pardoned by one word.
+            pardon_checks = root / "04b-checks-pardon.tsv"
+            pardon_checks.write_text(
+                f"chk-grep\t{CHECK_GREP}\n", encoding="utf-8"
+            )
+            root.joinpath("04b-dispositions.tsv").unlink(missing_ok=True)
+            pardon_dir = root / "pardon"
+            pardon_dir.mkdir()
+            (pardon_dir / "04b-checks.tsv").write_text(
+                f"chk-grep\t{CHECK_GREP}\n", encoding="utf-8"
+            )
+            (pardon_dir / "04b-dispositions.tsv").write_text(
+                "chk-grep\tflaky\tnondeterministic; removed\n", encoding="utf-8"
+            )
+            pardon_marker = pardon_dir / "03t-twin-clear.txt"
+            text, rc = _gate_stdout(
+                checks=pardon_dir / "04b-checks.tsv", source_cmd=source_cmd,
+                twin_run=twin_run, corpus=corpus, weakness=None,
+                marker=pardon_marker, timeout=30.0,
+            )
+            pardon_rec = pardon_dir / "03t-twin-gate-record.yaml"
+            check(
+                "flaky-disposition-is-not-a-pardon",
+                rc != 0 and not pardon_marker.exists()
+                and "[remediated: flaky]" not in text
+                and "GATE-INPUT-ERROR" in text,
+                f"a deterministic text-bound check was pardoned by a `flaky` "
+                f"row: rc={rc} marker={pardon_marker.exists()} out={text[:220]!r}",
+            )
+
+            # ── 19 unprobed-divergence-not-text-bound: a row with NO probe
+            # that fails on the twin cannot be told apart from a twin fault —
+            # the gate was never shown how the check drives the build. On the
+            # tree before this control it printed "NO-PROBE" and then
+            # "TEXT-BOUND — judges source text", pointing the repair at a
+            # check that may be right: the item-2 misdirection, alive for
+            # unprobed rows. It must not be classified TEXT-BOUND.
+            unprobed_checks = root / "pardon" / "04b-checks-unprobed.tsv"
+            unprobed_checks.write_text(
+                f"chk-usage\t{CHECK_EXIT_USAGE}\n", encoding="utf-8"
+            )
+            root.joinpath("pardon", "04b-dispositions.tsv").unlink(missing_ok=True)
+            text, rc = _gate_stdout(
+                checks=unprobed_checks, source_cmd=source_cmd,
+                twin_run=bad_run, corpus=corpus, weakness=None,
+                marker=pardon_marker, timeout=30.0,
+            )
+            check(
+                "unprobed-divergence-not-text-bound",
+                "NO-PROBE chk-usage" in text
+                and "TEXT-BOUND chk-usage" not in text
+                and rc != 0
+                and not pardon_marker.exists()
+                and "UNVERIFIED" in text,
+                f"an unprobed divergent row was classified TEXT-BOUND: "
+                f"rc={rc} out={text[:260]!r}",
             )
 
             # ── 15 flaky-disposition-accepted
@@ -1119,11 +1384,28 @@ def selftest() -> int:
             )
         finally:
             os.chdir(wd)
+    dupes = sorted({n for n in names if names.count(n) > 1})
+    for n in dupes:
+        failures.append(
+            f"{n}: CONTROL NAME REUSED — two checks share it "
+            f"({names.count(n)} calls, {calls} calls for {len(set(names))} names)"
+        )
     if failures:
         for f in failures:
             print(f"SELFTEST-FAIL {f}")
         return 1
-    print("SELFTEST PASS (15 controls)")
+    # The count on the face is only honest if it is computed two ways that
+    # must agree. calls != distinct names means a control is hiding.
+    distinct = len(set(names))
+    if calls != distinct:
+        reused = sorted({n for n in names if names.count(n) > 1})
+        for n in reused:
+            print(
+                f"SELFTEST-FAIL {n}: CONTROL NAME REUSED — "
+                f"{calls} checks ran under {distinct} names"
+            )
+        return 1
+    print(f"SELFTEST PASS ({distinct} controls)")
     return 0
 
 
