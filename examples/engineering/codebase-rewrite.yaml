@@ -418,18 +418,21 @@ prompt:
     {% endmacro %}
 
     {% macro caveats(section) %}
-    End the report with a `{{ section }}` section. Its body is exactly `NONE`,
-    or one fenced `yaml` block of records; the sheet's own check refuses
-    anything else, with file and line. Every limitation this stage finds is a
-    record with its measured share. A limitation stated in prose without a
-    record is refused: a sentence that says skip, excluded, waived, waiver,
-    unreachable, blocked, flaky, nondeterministic, unexpressed, cannot (or
-    can't, or unable to) test, reach, run, measure, drive, cover or express,
-    not configured, missing tool, out of scope, not supported, limitation,
-    caveat, blind spot or weakness must cite a `CV-nnn` that resolves. The
-    word "vacuous" is refused outright. A later stage cites a record by id and
-    never restates it. A module that is merely uncovered needs no record: the
-    gate measures that.
+    End the report with a `{{ section }}` section. Its first content line is
+    `Status: CLEAN` when this section declares no records, or
+    `Status: LIMITED CV-001, CV-002` listing exactly its declared record ids.
+    Then write exactly `NONE`, or one fenced `yaml` block of records and
+    closures. A closure-only section uses `Status: CLEAN` and the yaml block.
+    For YAML reports, comment EVERY line, including `# Status: CLEAN` or
+    `# Status: LIMITED CV-001`. Each pass log entry has its own Status line.
+    Free prose Status, Summary, Overview, Outcome, Conclusion and Result
+    fields or headings are refused: use the typed Status in this section.
+    Every limitation this stage finds is a record whose share the gate weighs.
+    A sentence that states a limitation must cite a declared `CV-nnn`;
+    cite an earlier record by id rather than restating it. A module that is
+    merely uncovered needs no record: the gate measures that. The word
+    "vacuous" is refused outright. The sheet's own check reports file and
+    line when the grammar is refused; repair that file and re-run the check.
     ```yaml
     - id: "CV-001"                   # unique, three digits
       kind: "unreachable_module"     # one of the seven kinds below
@@ -688,6 +691,10 @@ prompt:
     `files` under `{{ source_dir }}`, the count of interface elements it
     exposes (an integer; `null` only when truly unknown, which makes the
     interface figure UNKNOWN), and its `acceptance` command verbatim.
+    Every file must belong to the frozen source universe at `{{ base_branch }}`;
+    each source file belongs to exactly one unit, or is accounted for by an
+    open line-kind caveat record. A file in two units is refused by path and
+    unit ids. The sheet's check enforces this partition before the ledger runs.
 
     {{ caveats("## Caveats") }}
 
@@ -1236,7 +1243,7 @@ validations:
     timeout_seconds: 60
     description: "Every unit names its interface, mirror and acceptance command; the units block matches the table row for row"
   - type: command_succeeds
-    command: 'python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/05-rewrite-plan.md" --stage 5 --workspace "{workspace}" --project-root {project_root}'
+    command: 'python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/05-rewrite-plan.md" --stage 5 --workspace "{workspace}" --project-root {project_root} --source-dir {source_dir} --base-branch {base_branch}'
     condition: "stage == 5"
     timeout_seconds: 120
     description: "The plan ends with a well-formed Caveats section"
