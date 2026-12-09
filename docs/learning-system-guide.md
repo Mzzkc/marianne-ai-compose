@@ -49,6 +49,37 @@ The learning system is built from six modular mixins, each handling a specific d
 
 ---
 
+## What Reaches a Musician's Prompt
+
+Not every row in the `patterns` table is injected into a prompt. The learned-pattern block a Musician receives is bounded two ways:
+
+- **Type allowlist.** Only patterns whose type describes how a sheet went wrong or what to do differently are injected: `validation_failure`, `retry_success`, `completion_mode`, `first_attempt_success`, `low_confidence`, `semantic_failure` and `semantic_insight`. The list is `INJECTABLE_PATTERN_TYPES` in `daemon/baton/adapter.py`. It is an allowlist, so a pattern type added later stays out of prompts until someone decides it belongs there. Profiler telemetry (`resource_anomaly`, `resource_correlation`) is not on it: "PID 1234 RSS grew 122%" is not something a Musician can act on.
+- **Byte cap.** The rendered "Learned Patterns" section is held to 2,048 bytes (`LEARNED_PATTERN_BLOCK_MAX_BYTES`). A line that would overrun its share is truncated on a UTF-8 boundary and ends in `…[truncated]`; it is not skipped, so which patterns are shown does not depend on how ties in priority order.
+
+The profiler's `monitor.anomaly` event is still published and the baton still reacts to it. It is no longer written to the learning store as a pattern.
+
+### Archiving old `resource_anomaly` rows (one-off)
+
+Stores written before this change hold tens of thousands of `resource_anomaly` rows. `marianne.learning.migration.archive_resource_anomalies(store)` marks them inactive. It deletes nothing: row counts, foreign keys and `mzt learning-stats` totals are unchanged; the rows stay in the table. It is idempotent, and it is an explicit call: nothing runs it automatically.
+
+```python
+from marianne.learning.migration import (
+    archive_resource_anomalies,
+    restore_resource_anomalies,
+)
+from marianne.learning.store import get_global_store
+
+store = get_global_store()
+result = archive_resource_anomalies(store)
+print(result.archived)          # how many rows this call archived
+# keep result.pattern_ids (the exact ids) if you may need to reverse it
+restore_resource_anomalies(store, result)   # reactivates exactly those ids
+```
+
+The count is measured when the migration runs, not fixed in advance. Run it only after the conductor runs a build that no longer writes anomalies: `record_pattern` sets `active = 1`, so an older conductor would reactivate rows as it re-records them. Back the database up first (`sqlite3 ~/.marianne/global-learning.db ".backup backup.db"`).
+
+---
+
 ## Pattern Lifecycle
 
 Patterns are the core learning artifact. A **pattern** is any configuration, behavior, or recovery strategy that Marianne detects or records. Patterns move through a lifecycle based on their measured effectiveness.
