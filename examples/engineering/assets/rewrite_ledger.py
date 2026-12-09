@@ -31,11 +31,18 @@ deleted::
       proof_command: "..."
       note: "..."
 
-Every agent-written report ends with a ``## Caveats`` section whose body is
-``NONE`` or one ``yaml`` fence of records and closures. A pass log ends each
+Every agent-written report ends with a ``## Caveats`` section. Its first
+content line is ``Status: CLEAN`` or ``Status: LIMITED CV-001, CV-002``;
+the listed ids must equal the section's declared records. Then comes ``NONE``
+or one ``yaml`` fence of records and closures. CLEAN permits closure-only
+sections. Free prose status/summary fields are refused structurally. A pass log ends each
 ``## Pass`` entry with its own ``### Caveats``; a YAML file comments the
 section in (``# ## Caveats``). A prose sentence that names a limitation must
 cite a ``CV-nnn`` that resolves; the word ``vacuous`` is refused outright.
+The body-prose vocabulary is an enumerative backstop, not a semantic oracle:
+unlisted synonyms outside status/summary fields can pass. The source and
+unit partitions, acceptance and completion tier commands provide mechanical
+checks only for the limitations those commands actually observe.
 
 Modes (the verdict is always the LAST stdout line; exit 0 when a verdict is
 printed, 1 on a refusal, and 1 with no verdict on a crash):
@@ -101,6 +108,12 @@ VOCAB = re.compile(
     r"|\b(?:cannot|can't|unable to)\s+(?:\w+\s+){0,3}?(?:test|reach|run|measure|drive|cover|express)\b",
     re.I,
 )
+# Enumerative backstop only: typed Status and summary fields do not rely on it.
+LIMITATION_BACKSTOP = re.compile(
+    r"\b(?:scoped|whole-source|omitted|left out|untested|not run|not characterized)\b"
+    r"|\bdid not\s+(?:\w+\s+){0,3}?(?:run|test|cover|measure|exercise|characterize)\b", re.I,
+)
+SUMMARY_FIELD = re.compile(r"^\s*(?:#{1,6}\s*)?(?:\*\*)?(?:summary|overview|outcome|conclusion|result|status)(?:\*\*)?\s*(?::|$)", re.I)
 VACUOUS = re.compile(r"\bvacuous\w*", re.I)
 SCORECARD_BEGIN = "<!-- scorecard:begin -->"
 SCORECARD_END = "<!-- scorecard:end -->"
@@ -491,15 +504,28 @@ def caveat_sections(text, commented):
     return sections, prose
 
 
-def parse_section(section, where):
+def parse_section(section, where, require_status=True):
     body = section["body"].strip()
     swhere = f"{where}:{section['line']}"
+    status = None
+    if require_status or body.startswith("Status:"):
+        first, _, body = body.partition("\n")
+        match = re.fullmatch(r"Status: (CLEAN|LIMITED (CV-\d{3}(?:, CV-\d{3})*))", first)
+        if not match:
+            raise Refused([f"{swhere}: the Status field is typed: use `Status: CLEAN` or `Status: LIMITED CV-001, CV-002` followed by NONE or one yaml record block"])
+        status = set(ID_RE.findall(first))
+        body = body.strip()
+    def consistent(records):
+        if status is not None and status != {r["id"] for r in records}:
+            raise Refused([f"{swhere}: Status ids {sorted(status)} must equal this section's declared record ids {sorted(r['id'] for r in records)}; CLEAN means no records"])
+
     if body == "NONE":
+        consistent([])
         return [], []
-    fences = re.findall(r"^[ \t]*```(?:yaml|yml)[ \t]*\n(.*?)^[ \t]*```[ \t]*$", body + "\n", re.S | re.M)
-    if len(fences) != 1 or body.split("\n")[0].strip() != "```yaml" and not body.lstrip().startswith("```"):
-        raise Refused([f"{swhere}: the Caveats section is `NONE` or exactly one ```yaml fence"])
-    items = parse_records(fences[0], swhere)
+    fence = re.fullmatch(r"```(?:yaml|yml)[ \t]*\n(.*?)\n```[ \t]*", body, re.S)
+    if fence is None:
+        raise Refused([f"{swhere}: after Status, the Caveats section is `NONE` or exactly one yaml fence; prose status or summary belongs nowhere in this section"])
+    items = parse_records(fence.group(1), swhere)
     records, closes, seen = [], [], set()
     for n, item in enumerate(items, 1):
         iwhere = f"{swhere}: item {n}" + (f" ({item['id']})" if isinstance(item, dict) and isinstance(item.get("id"), str) else "")
@@ -516,6 +542,7 @@ def parse_section(section, where):
                 raise Refused([f"{iwhere}: {item['id']} is declared twice in this section"])
             seen.add(item["id"])
             records.append({**item, "declared_in": where, "declared_line": section["line"]})
+    consistent(records)
     return records, closes
 
 
@@ -546,6 +573,9 @@ def stamp_of(text, where):
 def prose_problems(prose, resolvable):
     problems = []
     for line in prose:
+        if SUMMARY_FIELD.match(line) or re.match(r"^\s*#{1,6}\s+(?:summary|overview|outcome|conclusion|result|status)\b", line, re.I):
+            problems.append(f"REFUSED: `{line.strip()}`: use the typed Status field in Caveats; free prose status or summary fields are refused")
+            continue
         for sentence in re.split(r"(?<=[.!?])\s+", line):
             sentence = sentence.strip()
             if not sentence:
@@ -553,7 +583,7 @@ def prose_problems(prose, resolvable):
             if VACUOUS.search(sentence):
                 problems.append(f"REFUSED: `{sentence}`: the word vacuous is refused")
                 continue
-            if not VOCAB.search(sentence):
+            if not (VOCAB.search(sentence) or LIMITATION_BACKSTOP.search(sentence)):
                 continue
             ids = ID_RE.findall(sentence)
             if not ids:
@@ -645,9 +675,21 @@ def check_report(args, say):
                 if record["stage"] != args.stage:
                     problems.append(f"REFUSED: {where}:{record.get('declared_line')}: stage is {record['stage']}, but this report is stage {args.stage}")
         ctx = read_context(args.workspace, args.project_root or ".", 900) if args.workspace and args.project_root else None
+        if args.stage == 5:
+            if not args.workspace or not args.project_root:
+                raise Refused([f"{where}: stage-5 partition needs --workspace and --project-root"])
+            frozen = Path(args.workspace) / FREEZE
+            universe = json.loads(frozen.read_text(encoding="utf-8"))["universe"] if frozen.exists() else universe_lines(Path(args.project_root), resolve_base_commit(Path(args.project_root), args.base_branch), args.source_dir.split())
+            ctx["universe"] = universe
         for record in records:
             if ctx:
                 problems += [f"REFUSED: {p}" for p in context_problems(record, ctx)]
+        if args.stage == 5:
+            prior = open_records(args.workspace)
+            current = {r["id"]: r for r in prior + records}
+            for close in closes:
+                current.pop(close["closes"], None)
+            problems += unit_partition(universe, parse_units(text, where), line_record_files(universe, current.values()))
         ledger = load_ledger(args.workspace) if args.workspace else None
         known = {}
         if ledger:
@@ -737,23 +779,49 @@ def parse_total(text):
     return None
 
 
+def resolve_base_commit(root, base_branch):
+    branch = git(root, "rev-parse", "--abbrev-ref", "HEAD")[1].strip()
+    if git(root, "rev-parse", "--verify", "--quiet", base_branch)[0] != 0:
+        raise Refused([f"base branch `{base_branch}` does not exist in {Path(root).name}; set base_branch"])
+    code, out = git(root, "rev-parse", "HEAD") if branch == base_branch else git(root, "merge-base", base_branch, "HEAD")
+    if code != 0:
+        raise Refused([f"HEAD shares no history with base branch `{base_branch}`"])
+    return out.strip()
+
+
+def line_record_files(universe, records):
+    files = set()
+    for record in records:
+        if record["kind"] in LINE_KINDS and "closed" not in record:
+            files |= set(universe) if record["files"] == ["*"] else {norm(f) for f in record["files"]}
+    return files
+
+
+def unit_partition(universe, units, open_line_files):
+    """Every frozen source file has one owner or an open weighted line record."""
+    problems, owners = [], {}
+    for unit in units:
+        for path in unit["files"]:
+            if path not in universe:
+                problems.append(f"unit partition: {unit['id']} file {path} is not in the frozen source")
+            owners.setdefault(path, []).append(unit["id"])
+    for path, ids in sorted(owners.items()):
+        if len(ids) > 1:
+            problems.append(f"unit partition: {path} occurs more than once in units {', '.join(ids)}")
+    missing = sorted(set(universe) - set(owners) - open_line_files)
+    if missing:
+        problems.append(f"unit partition: frozen source files in no unit or open line record: {', '.join(missing)}")
+    return problems
+
+
 def freeze(args, say):
     root, workspace = Path(args.project_root), Path(args.workspace)
     paths = args.source_dir.split()
     problems = []
     if not paths:
         problems.append(f"source_dir names the tracked paths of the source, got {args.source_dir!r}")
-    branch = git(root, "rev-parse", "--abbrev-ref", "HEAD")[1].strip()
+    commit = resolve_base_commit(root, args.base_branch)
     head = git(root, "rev-parse", "HEAD")[1].strip()
-    if git(root, "rev-parse", "--verify", "--quiet", args.base_branch)[0] != 0:
-        problems.append(f"base branch `{args.base_branch}` does not exist in {root.name}; set base_branch to the branch the rewrite started from")
-    if branch == args.base_branch:
-        commit = head
-    else:
-        code, out = git(root, "merge-base", args.base_branch, "HEAD")
-        if code != 0:
-            problems.append(f"HEAD is on `{branch}`, which shares no history with base branch `{args.base_branch}`; check out the base branch or set base_branch")
-        commit = out.strip()
     if args.source_coverage_command.startswith("[CHANGE THIS") or args.source_coverage_files_command.startswith("[CHANGE THIS"):
         problems.append("source_coverage_command and source_coverage_files_command must be set; both still hold their [CHANGE THIS placeholder")
     if problems:
@@ -833,8 +901,13 @@ def derive_status(args, say):
     if done_marker.exists():
         done_marker.unlink()
     ctx = read_context(workspace, root, args.accept_timeout)
+    fz = json.loads((workspace / FREEZE).read_text(encoding="utf-8"))
+    records = open_records(workspace)
+    problems = unit_partition(fz["universe"], units, line_record_files(fz["universe"], records))
+    if problems:
+        raise Refused(problems)
     blocked = set()
-    for record in open_records(workspace):
+    for record in records:
         if record["kind"] == "blocked_unit":
             blocked.add(record["subject"])
     rows = []
@@ -987,10 +1060,10 @@ def harvest(workspace):
                     raise Refused([f"{name}: no Caveats section; a report ends with `## Caveats` whose body is NONE or records"])
                 found, shut, none = [], [], True
                 for section in sections:
-                    recs, clos = parse_section(section, name)
+                    recs, clos = parse_section(section, name, require_status=True)
                     found += recs
                     shut += clos
-                    none = none and section["body"].strip() == "NONE"
+                    none = none and not recs and not clos
                 for item in found + shut:
                     if item["stage"] != stage:
                         problems.append(f"{name}:{item['declared_line']}: stage is {item['stage']}, but {name} is written by stage {stage}")
@@ -1068,6 +1141,7 @@ def figures(root, workspace, max_share, accept_timeout, proof_timeout, say):
     if both:
         problems.append(f"partition: files are both measured and under a record: {', '.join(both[:8])}")
     units = ctx["units"]
+    problems += unit_partition(universe, units.values(), excluded)
     corpus, waivers = ctx["corpus"], ctx["waivers"]
     waived_inputs, flaky_inputs = set(), set()
     for record in open_records:
@@ -1440,7 +1514,7 @@ COV = (
     "    print(f'{pct:g}')\n"
 )
 PY = shlex.quote(sys.executable)
-UNITS_GREEN = (("U1", ["src/a.py"], 6, "test -f markers/U1.green"), ("U2", ["src/c.py"], 4, "test -f markers/U2.green"))
+UNITS_GREEN = (("U1", ["src/a.py", "src/b.py"], 6, "test -f markers/U1.green"), ("U2", ["src/c.py", "src/dev.py"], 4, "test -f markers/U2.green"))
 REC_UNREACH = (
     "- id: \"CV-001\"\n  kind: \"unreachable_module\"\n  stage: 3\n  subject: \"src/dev.py\"\n  reason: \"host_capability\"\n"
     "  files: [\"src/dev.py\"]\n  inputs: []\n  interface_elements: null\n  proof_command: \"grep -q dev tools/excludes\"\n"
@@ -1518,26 +1592,31 @@ class Scratch:
 
     def stamp_critiques(self, commit):
         for n in (1, 2, 3):
-            self.ws_write(f"11-critique-{n}.md", f"judged_commit: {commit}\n\n**Lens:** {n}\n\n## Caveats\n\nNONE\n")
+            self.ws_write(f"11-critique-{n}.md", f"judged_commit: {commit}\n\n**Lens:** {n}\n\n## Caveats\n\nStatus: CLEAN\nNONE\n")
+
+
+def caveat_status(records):
+    ids = re.findall(r'^- id: "(CV-\d{3})"', records or "", re.M)
+    return "Status: LIMITED " + ", ".join(ids) if ids else "Status: CLEAN"
 
 
 def report(body, records=None, commented=False):
     if commented:
         section = ["# NONE"] if records is None else ["# ```yaml"] + ["# " + line for line in records.strip().splitlines()] + ["# ```"]
-        return body.rstrip() + "\n\n# ## Caveats\n" + "\n".join(section) + "\n"
+        return body.rstrip() + "\n\n# ## Caveats\n# " + caveat_status(records) + "\n" + "\n".join(section) + "\n"
     section = "NONE" if records is None else "```yaml\n" + records.strip() + "\n```"
-    return body.rstrip() + "\n\n## Caveats\n\n" + section + "\n"
+    return body.rstrip() + "\n\n## Caveats\n\n" + caveat_status(records) + "\n" + section + "\n"
 
 
 def log_entry(title, records=None):
     section = "NONE" if records is None else "```yaml\n" + records.strip() + "\n```"
-    return f"# {title}\n\n## Pass 1\n\nTests written against the source.\n\n### Caveats\n\n{section}\n"
+    return f"# {title}\n\n## Pass 1\n\nTests written against the source.\n\n### Caveats\n\n{caveat_status(records)}\n{section}\n"
 
 
 def plan_text(units, statuses=None):
     rows = "\n".join(f"| {uid} | {' '.join(files)} | {count} | {acc} | {status} |" for (uid, files, count, acc), status in zip(units, statuses or ["PENDING"] * len(units)))
     block = "units:\n" + "\n".join(f"  - id: \"{uid}\"\n    files: [{', '.join(json.dumps(f) for f in files)}]\n    interface_elements: {count}\n    acceptance: \"{acc}\"" for uid, files, count, acc in units)
-    return f"# Rewrite plan\n\n| Unit | Files | Interface elements | Acceptance | Status |\n| --- | --- | --- | --- | --- |\n{rows}\n\n```yaml\n{block}\n```\n\n## Caveats\n\nNONE\n"
+    return f"# Rewrite plan\n\n| Unit | Files | Interface elements | Acceptance | Status |\n| --- | --- | --- | --- | --- |\n{rows}\n\n```yaml\n{block}\n```\n\n## Caveats\n\nStatus: CLEAN\nNONE\n"
 
 
 def scenario(base, excludes="", pct=100, records=None, units=UNITS_GREEN, statuses=None, waivers=None, red=(), corpus=("in-01.txt", "in-02.txt")):
@@ -1564,7 +1643,7 @@ def scenario(base, excludes="", pct=100, records=None, units=UNITS_GREEN, status
 def review_text(stamp, block, behavioural, decision="COMPLETE"):
     rows = [("Behavioural equivalence", f"{behavioural}"), ("Interface fidelity", "18"), ("Code quality", "17"), ("Specification conformance", "18")]
     table = "\n".join(f"| {label} | {value} |" for label, value in rows)
-    return f"judged_commit: {stamp}\n\n# Final review\n\n**Decision:** {decision}\n\n{block}\n| Dimension | Score |\n| --- | --- |\n{table}\n| Total | {float(behavioural) + 53:.1f} |\n\n## Caveats\n\nNONE\n"
+    return f"judged_commit: {stamp}\n\n# Final review\n\n**Decision:** {decision}\n\n{block}\n| Dimension | Score |\n| --- | --- |\n{table}\n| Total | {float(behavioural) + 53:.1f} |\n\n## Caveats\n\nStatus: CLEAN\nNONE\n"
 
 
 def behavioural_of(block):
@@ -1657,7 +1736,7 @@ def c_zero(base):
 
 @control("S-ACCEPT: status is derived from the acceptance command, never from the hand-written column")
 def c_derived(base):
-    units = (("U1", ["src/a.py"], 6, "echo U1 >> acceptance.log; test -f markers/U1.green"), ("U2", ["src/c.py"], 4, "echo U2 >> acceptance.log; test -f markers/U2.green"))
+    units = (("U1", ["src/a.py", "src/b.py"], 6, "echo U1 >> acceptance.log; test -f markers/U1.green"), ("U2", ["src/c.py", "src/dev.py"], 4, "echo U2 >> acceptance.log; test -f markers/U2.green"))
     s = scenario(base, units=units, statuses=["RED", "DONE"], red=("U2",))
     code, out = call(*s.status_args())
     assert "U1: DONE" in out and any(x.startswith("U2: RED") for x in out), out
@@ -1794,6 +1873,109 @@ def c_bound(base):
     assert code == 1 and out[-1] == "GATE: REFUSED" and not (s.ws / DONE_MARKER).exists(), out
 
 
+@control("R2 A2 via status: outside source refused by unit id and path")
+def c_r2_a2_status(base):
+    units = (("U1", ["lib/legacy/huge.py"], 0, "false"), ("U2", ["src/a.py", "src/b.py", "src/c.py", "src/dev.py"], 10, "true"))
+    s = scenario(base, units=units)
+    s.ws_write("07-migration-log.md", log_entry("Migration log", REC_BLOCKED))
+    s.write("markers/U1.blocked", "")
+    s.commit("blocked marker")
+    code, out = call(*s.status_args())
+    assert code == 1 and out[-1] == "GATE: REFUSED" and "U1" in joined(out) and "lib/legacy/huge.py" in joined(out) and "not in the frozen source" in joined(out), out
+    code, out = call("caveats", *s.gate_args())
+    assert code == 1 and "U1 file lib/legacy/huge.py is not in the frozen source" in joined(out), out
+
+
+@control("R2 A2 via stage-5 check: partition validator is called")
+def c_r2_a2_check(base):
+    s = scenario(base, units=(("U1", ["lib/legacy/huge.py"], 0, "true"),))
+    code, out = call("check", "--file", str(s.ws / PLAN), "--stage", "5", *s.gate_args())
+    assert code == 1 and out[-1] == "CHECK: REFUSED" and "U1" in joined(out) and "lib/legacy/huge.py" in joined(out) and "not in the frozen source" in joined(out), out
+
+
+@control("R2 A3 universe file in no unit is refused by partition")
+def c_r2_missing(base):
+    s = scenario(base, units=(("U1", ["src/a.py", "src/c.py"], 10, "true"),))
+    code, out = call(*s.status_args())
+    assert code == 1 and "unit partition" in joined(out) and "src/b.py" in joined(out) and "src/dev.py" in joined(out), out
+
+
+@control("R2 A3 file in two units is refused by partition")
+def c_r2_duplicate(base):
+    s = scenario(base, units=(("U1", ["src/a.py", "src/b.py"], 6, "true"), ("U2", ["src/a.py", "src/c.py", "src/dev.py"], 4, "true")))
+    code, out = call(*s.status_args())
+    assert code == 1 and "unit partition" in joined(out) and all(t in joined(out) for t in ("src/a.py", "U1", "U2")), out
+
+
+@control("R2 a file left to an open weighted line record stays representable")
+def c_r2_representable(base):
+    s = scenario(base, "dev.py,b.py", 90, REC_UNREACH, units=(("U1", ["src/a.py", "src/c.py"], 10, "true"),))
+    block = share(s, "dev.py,b.py", 90)
+    assert "blocked share: 0.0%" in block and "unproven share" in block, block
+
+
+COMMISSION_SENTENCE = "Coverage in this run is scoped coverage, not whole-source coverage: the core module was left out of the measurement. Error paths were not characterized and the integration tier was not run."
+
+
+@control("R2 Status is typed, independent of limitation vocabulary")
+def c_r2_status_typed(base):
+    s = scenario(base)
+    for sentence in (COMMISSION_SENTENCE, "only the shell half was exercised"):
+        text = report("# Recon").replace("Status: CLEAN", "Status: " + sentence)
+        s.ws_write("01-reconnaissance.md", text)
+        code, out = call("check", "--file", str(s.ws / "01-reconnaissance.md"), "--stage", "1")
+        assert code == 1 and "Status field is typed" in joined(out), out
+    for label in ("Summary:", "**Summary:**", "## Summary", "status:"):
+        s.ws_write("01-reconnaissance.md", report("# Recon\n\n" + label + " " + sentence))
+        code, out = call("check", "--file", str(s.ws / "01-reconnaissance.md"), "--stage", "1")
+        assert code == 1 and "typed Status" in joined(out), out
+    s.ws_write("03-characterization-log.md", report("# Characterization", REC_UNREACH) + "Summary: only the shell half was exercised\n")
+    code, out = call("check", "--file", str(s.ws / "03-characterization-log.md"), "--stage", "3")
+    assert code == 1, out
+
+
+@control("R2 enumerative backstop refuses the commission sentence in body prose")
+def c_r2_backstop(base):
+    s = scenario(base)
+    s.ws_write("01-reconnaissance.md", report("# Recon\n\n" + COMMISSION_SENTENCE))
+    code, out = call("check", "--file", str(s.ws / "01-reconnaissance.md"), "--stage", "1")
+    assert code == 1 and "Coverage in this run is scoped coverage" in joined(out), out
+
+
+@control("R2 Status agrees with this section's declared record ids")
+def c_r2_consistency(base):
+    s = scenario(base)
+    valid = report("# Characterization", REC_UNREACH)
+    for text in (valid.replace("Status: LIMITED CV-001, CV-002", "Status: CLEAN"), report("# Characterization").replace("Status: CLEAN", "Status: LIMITED CV-099"), valid.replace("Status: LIMITED CV-001, CV-002", "Status: LIMITED CV-099")):
+        s.ws_write("03-characterization-log.md", text)
+        code, out = call("check", "--file", str(s.ws / "03-characterization-log.md"), "--stage", "3")
+        assert code == 1 and "Status" in joined(out), out
+
+
+@control("R2 a typed limitation is accepted, weighted and changes derived completion")
+def c_r2_weighted(base):
+    s = scenario(base / "limited", "dev.py,b.py", 100, REC_UNREACH)
+    code, out = call("check", "--file", str(s.ws / "03-characterization-log.md"), "--stage", "3")
+    assert code == 0, out
+    block = share(s, "dev.py,b.py", 100)
+    assert "whole-source coverage: 50.0%" in block and "three shares): 50.0%" in block, block
+    code, out = call("caveats", *s.gate_args(), "--max-unproven-share", "0.6")
+    assert code == 0, out
+    tolerant = scorecard_block((s.ws / SCORECARD).read_text(encoding="utf-8"))
+    s.ws_write("13-final-review.md", review_text(s.head, tolerant, behavioural_of(tolerant)))
+    code, out = call("complete", *s.gate_args(), "--max-unproven-share", "0.6", "--unit-test-command", "true", "--integration-test-command", "true", "--differential-command", "true")
+    assert code == 0 and out[-1] == "GATE: PASS", out
+    s.ws_write("13-final-review.md", review_text(s.head, block, behavioural_of(block)))
+    code, out = run_complete(s)
+    assert code == 1 and out[-1] == "GATE: REFUSED-STOP" and "50.0%" in joined(out), out
+    clean = scenario(base / "clean")
+    assert "three shares): 0.0%" in share(clean)
+    path = clean.ws / "01-reconnaissance.md"
+    path.write_text(path.read_text().replace("Status: CLEAN\n", ""), encoding="utf-8")
+    code, out = call("caveats", *clean.gate_args())
+    assert code == 1 and "Status" in joined(out), out
+
+
 def mode_selftest(args, say):
     base = tempfile.mkdtemp(prefix="rewrite-ledger-selftest-")
     failed = 0
@@ -1838,6 +2020,8 @@ def build_parser():
     ck.add_argument("--stage", type=int, default=None)
     ck.add_argument("--workspace", default=None)
     ck.add_argument("--project-root", default=None)
+    ck.add_argument("--source-dir", default="src")
+    ck.add_argument("--base-branch", default="main")
     ck.add_argument("--stamp", action="store_true")
     ck.add_argument("--quote", action="store_true")
     ck.add_argument("--require", default=None)
