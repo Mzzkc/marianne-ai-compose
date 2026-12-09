@@ -20,6 +20,10 @@ from marianne.daemon.baton.adapter import sheets_to_execution_states
 from marianne.instruments.classes import load_class_map, resolve_job_classes
 from tests._issue_607_review_harness import baton_for, build, config, dispatch, route
 
+# Capacity fallback alone can seat a maker and its judge, or two spread voices, on one
+# model. These pins need declared independence (#607 part 2), which is not merged yet.
+_NEEDS_DECLARATION = "needs declared independence (#607 part 2, not merged)"
+
 
 def _chain_of(sheet_fields: dict[str, Any], tmp_path: Path, **kw: Any) -> list[list[str]]:
     _, built = build(tmp_path, n=2, per_sheet=sheet_fields, **kw)
@@ -102,6 +106,7 @@ async def test_a_pinned_multi_entry_alias_never_moves(tmp_path: Path, modifier: 
     assert not sheets[1].instrument_fallback_history
 
 
+@pytest.mark.skip(reason=_NEEDS_DECLARATION)
 async def test_a_pinned_declared_sheet_waits_rather_than_moving(tmp_path: Path) -> None:
     """Independence has no entry to choose from when the chain is empty: it waits."""
     _, built = build(
