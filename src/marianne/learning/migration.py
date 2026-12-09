@@ -12,11 +12,16 @@ Migration Flow:
 3. For each found, import outcomes to executions table
 4. Run pattern detection on imported data
 5. Log migration summary to user
+
+Also holds one-off data migrations over the patterns table. The first is the
+LS1 archive (#596): profiler ``resource_anomaly`` rows used to be written as
+learning patterns and injected into prompts. They are kept but marked inactive,
+and the archive can be reversed exactly.
 """
 
 import json
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -28,6 +33,7 @@ from marianne.core.checkpoint import SheetStatus, ValidationDetailDict
 from marianne.core.constants import VALIDATION_PASS_RATE_KEY
 from marianne.core.logging import get_logger
 from marianne.learning.outcomes import SheetOutcome
+from marianne.learning.patterns import PatternType
 
 
 class _OutcomeDict(TypedDict, total=False):
@@ -466,3 +472,116 @@ def check_migration_status(global_store: "GlobalLearningStore") -> dict[str, Any
         "needs_migration": stats.get("total_executions", 0) == 0,
         "avg_pattern_effectiveness": stats.get("avg_pattern_effectiveness", 0.0),
     }
+
+
+@dataclass(frozen=True)
+class AnomalyArchiveResult:
+    """Outcome of :func:`archive_resource_anomalies`.
+
+    Attributes:
+        archived: Number of rows this call marked inactive.
+        pattern_ids: Ids of exactly those rows. Keep this: it is what
+            :func:`restore_resource_anomalies` reverses. The reverse is keyed
+            on these ids rather than on ``pattern_type ... AND active = 0``,
+            which could not tell this archive's rows from ones archived by
+            anything else.
+        archived_at: When the archive ran, timezone-aware (UTC).
+    """
+
+    archived: int
+    pattern_ids: tuple[str, ...]
+    archived_at: datetime
+
+
+def archive_resource_anomalies(
+    global_store: "GlobalLearningStore",
+) -> AnomalyArchiveResult:
+    """Mark existing ``resource_anomaly`` patterns inactive (#596, IDIOM-LS1).
+
+    No row is deleted. The rows stay in the table (so pattern counts and
+    foreign keys are untouched); they simply stop matching queries, which is
+    how they stop reaching prompts. Idempotent: a second run archives nothing.
+
+    This is an explicit call, never run implicitly: it returns its result and
+    the caller records the count.
+
+    Args:
+        global_store: The global learning store.
+
+    Returns:
+        An :class:`AnomalyArchiveResult` with the count and the exact id set.
+    """
+    with global_store._get_connection() as conn:
+        # BEGIN IMMEDIATE takes the write lock up front, so nothing can record
+        # or archive an anomaly between the SELECT and the UPDATE: the id set
+        # the reverse keys on is exactly the set this call changed.
+        conn.execute("BEGIN IMMEDIATE")
+        rows = conn.execute(
+            "SELECT id FROM patterns "
+            "WHERE pattern_type = ? AND COALESCE(active, 1) = 1 ORDER BY rowid",
+            (PatternType.RESOURCE_ANOMALY.value,),
+        ).fetchall()
+        # One statement, one bound variable. Binding one placeholder per id
+        # exceeds SQLite's variable limit (32,766 here) on a store that holds
+        # ~44,000 anomaly rows.
+        cursor = conn.execute(
+            "UPDATE patterns SET active = 0 "
+            "WHERE pattern_type = ? AND COALESCE(active, 1) = 1",
+            (PatternType.RESOURCE_ANOMALY.value,),
+        )
+        archived = cursor.rowcount
+    ids = tuple(row["id"] for row in rows)
+    _logger.info(
+        "learning.resource_anomalies_archived",
+        archived=archived,
+    )
+    return AnomalyArchiveResult(
+        archived=archived,
+        pattern_ids=ids,
+        archived_at=datetime.now(UTC),
+    )
+
+
+def restore_resource_anomalies(
+    global_store: "GlobalLearningStore",
+    result: AnomalyArchiveResult,
+) -> int:
+    """Reverse :func:`archive_resource_anomalies` exactly.
+
+    Reactivates the ids the archive recorded, and nothing else. An id that no
+    longer exists, or that has since been re-activated by something else, is
+    left alone and not counted.
+
+    Args:
+        global_store: The global learning store.
+        result: The result of the archive being reversed.
+
+    Returns:
+        The number of rows re-activated.
+    """
+    ids = list(result.pattern_ids)
+    if not ids:
+        return 0
+    with global_store._get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        # The id set is too large to bind (see archive_resource_anomalies), so
+        # it goes into a temporary table in batches and is joined. The table
+        # is private to this connection and gone when the connection closes.
+        conn.execute("CREATE TEMP TABLE ids_to_restore (id TEXT PRIMARY KEY)")
+        conn.executemany(
+            "INSERT OR IGNORE INTO ids_to_restore (id) VALUES (?)",
+            ((pattern_id,) for pattern_id in ids),
+        )
+        cursor = conn.execute(
+            "UPDATE patterns SET active = 1 "
+            "WHERE COALESCE(active, 1) = 0 "
+            "AND id IN (SELECT id FROM ids_to_restore)",
+        )
+        restored = cursor.rowcount
+        conn.execute("DROP TABLE ids_to_restore")
+    _logger.info(
+        "learning.resource_anomalies_restored",
+        restored=restored,
+        requested=len(ids),
+    )
+    return restored

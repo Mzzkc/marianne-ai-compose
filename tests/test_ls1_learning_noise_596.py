@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -509,3 +510,271 @@ class TestLearnedPatternByteCap:
         # fixed cost = section(one one-byte line) - that line's own bytes
         one = section(PromptBuilder, ["X"])
         assert len(one.encode("utf-8")) - len("1. X\n") == _PATTERNS_SECTION_OVERHEAD_BYTES
+
+
+# ── C4: reversible archive of existing resource_anomaly rows ─────────────────
+
+
+def _seed_archive_store(store: GlobalLearningStore) -> dict[str, list[str]]:
+    """A store with anomalies, real patterns, and an unrelated soft-delete.
+
+    Returns the ids by role. The ``foreign_soft_delete`` row is NOT an
+    anomaly: it was archived by something else, so the reverse must leave it
+    alone (a predicate-keyed reverse would wrongly resurrect it).
+    """
+    anomaly_ids = [
+        _record(store, "resource_anomaly", f"anomaly-{i}", description="PID grew")
+        for i in range(3)
+    ]
+    insight_ids = [
+        _record(store, "semantic_insight", f"insight-{i}", description="Useful.")
+        for i in range(2)
+    ]
+    foreign_id = _record(store, "semantic_insight", "foreign", description="Archived elsewhere.")
+    store.soft_delete_pattern(foreign_id)
+    return {
+        "anomalies": anomaly_ids,
+        "insights": insight_ids,
+        "foreign_soft_delete": foreign_id,
+    }
+
+
+def _active_ids(store: GlobalLearningStore, pattern_type: str) -> set[str]:
+    """Ids of the active rows of one type, read straight from the table."""
+    with store._get_connection() as conn:
+        rows = conn.execute(
+            "SELECT id FROM patterns WHERE pattern_type = ? AND COALESCE(active, 1) = 1",
+            (pattern_type,),
+        ).fetchall()
+    return {r["id"] for r in rows}
+
+
+class TestResourceAnomalyArchive:
+    """C4: archive existing resource_anomaly rows, reversibly, without deleting.
+
+    The archive is keyed on the recorded id set. A reverse keyed on the
+    predicate ``pattern_type='resource_anomaly' AND active=0`` cannot tell
+    rows this migration archived from rows anything else archived.
+    """
+
+    def test_archive_deactivates_only_anomalies_and_counts_them(self, tmp_path: Path) -> None:
+        from marianne.learning.migration import archive_resource_anomalies
+
+        store = GlobalLearningStore(tmp_path / "learning.db")
+        try:
+            seeded = _seed_archive_store(store)
+            result = archive_resource_anomalies(store)
+            assert result.archived == 3
+            assert set(result.pattern_ids) == set(seeded["anomalies"])
+            assert _active_ids(store, "resource_anomaly") == set()
+            assert _active_ids(store, "semantic_insight") == set(seeded["insights"])
+        finally:
+            store.close()
+
+    def test_archive_is_idempotent(self, tmp_path: Path) -> None:
+        from marianne.learning.migration import archive_resource_anomalies
+
+        store = GlobalLearningStore(tmp_path / "learning.db")
+        try:
+            _seed_archive_store(store)
+            assert archive_resource_anomalies(store).archived == 3
+            second = archive_resource_anomalies(store)
+            assert second.archived == 0
+            assert second.pattern_ids == ()
+        finally:
+            store.close()
+
+    def test_archive_deletes_nothing(self, tmp_path: Path) -> None:
+        from marianne.learning.migration import archive_resource_anomalies
+
+        store = GlobalLearningStore(tmp_path / "learning.db")
+        try:
+            _seed_archive_store(store)
+            with store._get_connection() as conn:
+                before = conn.execute("SELECT COUNT(*) AS count FROM patterns").fetchone()["count"]
+            archive_resource_anomalies(store)
+            with store._get_connection() as conn:
+                after = conn.execute("SELECT COUNT(*) AS count FROM patterns").fetchone()["count"]
+            assert after == before == 6
+        finally:
+            store.close()
+
+    def test_reverse_restores_exactly_the_recorded_set(self, tmp_path: Path) -> None:
+        from marianne.learning.migration import (
+            archive_resource_anomalies,
+            restore_resource_anomalies,
+        )
+
+        store = GlobalLearningStore(tmp_path / "learning.db")
+        try:
+            seeded = _seed_archive_store(store)
+            result = archive_resource_anomalies(store)
+            restored = restore_resource_anomalies(store, result)
+            assert restored == 3
+            assert _active_ids(store, "resource_anomaly") == set(seeded["anomalies"])
+            # the unrelated soft-delete is still archived — not resurrected
+            assert seeded["foreign_soft_delete"] not in _active_ids(store, "semantic_insight")
+        finally:
+            store.close()
+
+    def test_stats_still_count_archived_rows(self, tmp_path: Path) -> None:
+        from marianne.learning.migration import archive_resource_anomalies
+
+        store = GlobalLearningStore(tmp_path / "learning.db")
+        try:
+            _seed_archive_store(store)
+            before = store.get_execution_stats()["total_patterns"]
+            archive_resource_anomalies(store)
+            after = store.get_execution_stats()["total_patterns"]
+            assert before == after == 6
+        finally:
+            store.close()
+
+    def test_archive_survives_a_store_reopen(self, tmp_path: Path) -> None:
+        """The archive is on disk, not in memory."""
+        from marianne.learning.migration import archive_resource_anomalies
+
+        db = tmp_path / "learning.db"
+        store = GlobalLearningStore(db)
+        _seed_archive_store(store)
+        assert archive_resource_anomalies(store).archived == 3
+        store.close()
+
+        reopened = GlobalLearningStore(db)
+        try:
+            assert _active_ids(reopened, "resource_anomaly") == set()
+            assert archive_resource_anomalies(reopened).archived == 0
+        finally:
+            reopened.close()
+
+    def test_archive_records_when_it_ran(self, tmp_path: Path) -> None:
+        from marianne.learning.migration import archive_resource_anomalies
+
+        store = GlobalLearningStore(tmp_path / "learning.db")
+        try:
+            _seed_archive_store(store)
+            result = archive_resource_anomalies(store)
+            assert result.archived_at.tzinfo is not None
+        finally:
+            store.close()
+
+    def test_reverse_leaves_a_reactivated_row_alone(self, tmp_path: Path) -> None:
+        """A row something else re-activated is not counted as restored by us."""
+        from marianne.learning.migration import (
+            archive_resource_anomalies,
+            restore_resource_anomalies,
+        )
+
+        store = GlobalLearningStore(tmp_path / "learning.db")
+        try:
+            seeded = _seed_archive_store(store)
+            result = archive_resource_anomalies(store)
+            # something else brings the first anomaly back on its own
+            with store._get_connection() as conn:
+                conn.execute(
+                    "UPDATE patterns SET active = 1 WHERE id = ?",
+                    (seeded["anomalies"][0],),
+                )
+            assert restore_resource_anomalies(store, result) == 2
+            assert _active_ids(store, "resource_anomaly") == set(seeded["anomalies"])
+        finally:
+            store.close()
+
+    def test_reverse_ignores_an_id_that_no_longer_exists(self, tmp_path: Path) -> None:
+        """The reverse does not fail or over-count when a recorded id is gone."""
+        from marianne.learning.migration import AnomalyArchiveResult, restore_resource_anomalies
+
+        store = GlobalLearningStore(tmp_path / "learning.db")
+        try:
+            seeded = _seed_archive_store(store)
+            with store._get_connection() as conn:
+                conn.execute(
+                    "UPDATE patterns SET active = 0 WHERE id IN (?, ?)",
+                    tuple(seeded["anomalies"][:2]),
+                )
+            gone = AnomalyArchiveResult(
+                archived=3,
+                pattern_ids=(*seeded["anomalies"][:2], "does-not-exist"),
+                archived_at=datetime.now(UTC),
+            )
+            assert restore_resource_anomalies(store, gone) == 2
+        finally:
+            store.close()
+
+    def test_archive_includes_rows_with_null_active(self, tmp_path: Path) -> None:
+        """A pre-v14 row (NULL active) is treated as active and archived."""
+        from marianne.learning.migration import archive_resource_anomalies
+
+        store = GlobalLearningStore(tmp_path / "learning.db")
+        try:
+            seeded = _seed_archive_store(store)
+            with store._get_connection() as conn:
+                conn.execute(
+                    "UPDATE patterns SET active = NULL WHERE id = ?",
+                    (seeded["anomalies"][1],),
+                )
+            result = archive_resource_anomalies(store)
+            assert result.archived == 3
+            with store._get_connection() as conn:
+                still_null = conn.execute(
+                    "SELECT COUNT(*) AS count FROM patterns WHERE id = ? AND active IS NULL",
+                    (seeded["anomalies"][1],),
+                ).fetchone()["count"]
+            assert still_null == 0
+        finally:
+            store.close()
+
+    def test_archive_and_reverse_handle_more_rows_than_sqlites_variable_limit(
+        self, tmp_path: Path
+    ) -> None:
+        """The live store has ~44,000 anomaly rows; SQLite caps bound variables.
+
+        Found by running the migration on a copy of the live store: binding one
+        placeholder per id raises ``too many SQL variables`` past 32,766. This
+        is deliberately larger than that limit.
+        """
+        from marianne.learning.migration import (
+            archive_resource_anomalies,
+            restore_resource_anomalies,
+        )
+
+        store = GlobalLearningStore(tmp_path / "learning.db")
+        n = 33_000
+        try:
+            # write directly: record_pattern() per row would be far too slow
+            with store.batch_connection() as conn:
+                conn.executemany(
+                    "INSERT INTO patterns (id, pattern_type, pattern_name, description, "
+                    "occurrence_count, first_seen, last_seen, last_confirmed, "
+                    "led_to_success_count, led_to_failure_count, effectiveness_score, "
+                    "variance, context_tags, priority_score, active) "
+                    "VALUES (?, 'resource_anomaly', ?, 'PID grew', 1, ?, ?, ?, "
+                    "0, 0, 0.5, 0.0, '[]', 0.5, 1)",
+                    [
+                        (f"anom-{i:06d}", f"anomaly-{i}", "2026-01-01T00:00:00",
+                         "2026-01-01T00:00:00", "2026-01-01T00:00:00")
+                        for i in range(n)
+                    ],
+                )
+                assert conn.execute("SELECT COUNT(*) FROM patterns").fetchone()[0] == n
+
+            result = archive_resource_anomalies(store)
+            assert result.archived == n
+            assert len(result.pattern_ids) == n
+
+            with store._get_connection() as conn:
+                active = conn.execute(
+                    "SELECT COUNT(*) FROM patterns WHERE COALESCE(active, 1) = 1"
+                ).fetchone()[0]
+                total = conn.execute("SELECT COUNT(*) FROM patterns").fetchone()[0]
+            assert active == 0
+            assert total == n  # nothing deleted
+
+            assert restore_resource_anomalies(store, result) == n
+            with store._get_connection() as conn:
+                active = conn.execute(
+                    "SELECT COUNT(*) FROM patterns WHERE COALESCE(active, 1) = 1"
+                ).fetchone()[0]
+            assert active == n
+        finally:
+            store.close()
