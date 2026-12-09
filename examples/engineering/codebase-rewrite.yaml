@@ -349,16 +349,85 @@ prompt:
     #              verifies behaviour on the differential corpus and refuses a
     #              twin that changed behaviour. Sound for plain Python trees;
     #              for anything else write a custom command.
+    #              THE DEFAULT HELPER TWINS PYTHON TREES ONLY. It parses
+    #              `*.py` and nothing else: a compiled, generated or vendored
+    #              tree, or a Python tree whose messages live in a catalogue,
+    #              needs a custom command (the next entry).
     #   a command  runs from project_root through bash -c; it prepares the
     #              twin and its LAST stdout line is the command that runs the
     #              twin (same argv as source_run_command, new build), e.g.
     #              `make -C .twin 2>/dev/null; echo ./.twin/bin/mytool`.
     #              Anything it prints before the last line is diagnostics.
+    #              The gate judges a custom twin EXACTLY as strictly as the
+    #              default: same two refusals (a run line naming the source
+    #              build; text identical to the source on every corpus input),
+    #              same per-check verification, same flake screen. There is no
+    #              looser path for a command you wrote yourself.
+    #
+    #              Two worked twin commands for a COMPILED project. Neither
+    #              is fitted to any one project: change the paths, the make
+    #              target and the message text. Both were built and run
+    #              through this gate on a scratch C tree (src/tool.c reading
+    #              stdin, a Makefile building bin/tool). Both print the
+    #              twin's run command as their LAST stdout line, the contract.
+    #
+    #              WHAT THE GATE COMPARES, which decides what a twin may do:
+    #              on every corpus input the twin must match the source's
+    #              exit status and line count, and each line must be equal to
+    #              the source's line or a PERMUTATION of its characters. A
+    #              twin therefore permutes its message text (reverses or
+    #              reorders the words) and keeps every number and name where
+    #              it was. A twin that REWORDS a message is refused as
+    #              behaviour-changing — the gate cannot tell new wording from
+    #              a new value. So a define override replaces a word with a
+    #              permutation of itself, and the sed reorders the words.
+    #
+    #              (a) A BUILD WITH A DEFINE OVERRIDE — needs a message seam
+    #                  the source already has, e.g. in the C source:
+    #                      #ifndef MSG_WORD
+    #                      #define MSG_WORD "processed"
+    #                      #endif
+    #                  and a message written as MSG_WORD " input: done".
+    #                  The twin rebuilds with the word permuted:
+    #    "rsync -a --exclude bin --exclude '.twin-*' src Makefile .twin-a/ && make -C .twin-a CFLAGS='-O0 -DMSG_WORD=\"dessecorp\"' && echo ./.twin-a/bin/tool"
+    #                  (b) A BUILD FROM A SED-TRANSFORMED COPY — needs no seam
+    #                  in the source; it reorders one message in place:
+    #    "rsync -a --exclude bin --exclude '.twin-*' src Makefile .twin-b/ && sed -i 's/ input successfully: / :yllufsseccus tupni /' .twin-b/src/*.c && make -C .twin-b >/dev/null 2>&1 && echo ./.twin-b/bin/tool"
+    #              Three traps. The first two produce a twin the gate RIGHTLY
+    #              refuses as "reads identically to the source"; the third
+    #              does not build:
+    #                - A COPIED BUILD TREE IS NOT REBUILT. A copy that takes
+    #                  `bin/` along keeps the old binary; `make` then has
+    #                  nothing to do and the "twin" is the source's own build.
+    #                  Copy the sources and the makefile only (`--exclude
+    #                  bin`), or `make -C .twin clean` first.
+    #                - A SED THAT MATCHES NOTHING builds the source's text
+    #                  again. Check the twin's output by hand before the gate
+    #                  does: it must read differently.
+    #                - A C STRING MACRO NEEDS A SECOND QUOTE LAYER.
+    #                  `-DMSG_WORD="dessecorp"` makes the macro a bare
+    #                  identifier and fails to compile. Write
+    #                  `-DMSG_WORD=\"dessecorp\"` so the compiler sees a
+    #                  string literal.
+    #              Copy `src` WITHOUT a trailing slash and name the makefile:
+    #              `rsync src/ .twin/` copies the CONTENTS of src and leaves
+    #              the makefile behind, so `make -C .twin` has nothing to read.
     #   ""         the project DECLARES no twin is possible. The gate records
     #              a named weakness (03t-twin-weakness.yaml); the final review
     #              reports it on its face and counts no check as verified
     #              portable. Never a silent pass.
     source_twin_command: "default"
+    # How many times the twin gate runs EVERY oracle check against the SOURCE
+    # before any twin comparison. A check with mixed verdicts across those
+    # runs is FLAKY: listed by name, counted toward nothing, and it may not
+    # judge the rewrite until repaired or removed with a recorded reason.
+    # WHY 3: three runs DETECT a flake that fires one time in three; they do
+    # not EXCLUDE one. A check with a true 2-of-3 pass rate looks stable to
+    # three runs 33% of the time and to five runs 14%. Raise this for a tier
+    # whose flakes are rare. Cost is checks x N x check duration, so keep
+    # check rows command-shaped; a tier-sized command belongs in the oracle
+    # inventory, not as a flake-screened check row.
+    twin_flake_runs: 3
     # The branch in project_root every commit lands on (created from HEAD by
     # the first sheet that commits): characterization tests, rewritten units,
     # refinements. Never an untracked tree.
@@ -548,16 +617,27 @@ prompt:
 
     **Step 1 — enumerate the oracle as commands.** Write
     `{{ workspace }}/04b-checks.tsv`: one row per oracle check, TAB-separated:
-    `check_id<TAB>command`. The command runs through `bash -c` and must name
-    `$UNDER_TEST_RUN` exactly once: a command that runs the BUILD UNDER TEST
-    (e.g. `bash -c "$UNDER_TEST_RUN --flag args"`); the gate substitutes the
-    source and then the twin. Cover every check the oracle inventory named:
+    `check_id<TAB>command<TAB>probe`. The command runs through `bash -c` and
+    must name `$UNDER_TEST_RUN` exactly once: a command that runs the BUILD
+    UNDER TEST (e.g. `bash -c "$UNDER_TEST_RUN --flag args"`); the gate
+    substitutes the source and then the twin. The third column, `probe`, is
+    optional but write one for EVERY row: a command naming `$UNDER_TEST_RUN`
+    that drives the build with this check's own arguments and stdin and
+    prints what the build does (its output, or `echo "rc=$?"`). The gate runs
+    the probe — never the check — against both builds, so it can tell a
+    check that judges text from a twin that misbehaves on that invocation. A
+    row with no probe that fails on the twin is reported `UNVERIFIED` and
+    blocks the gate: the gate will not guess whose fault it is. Cover every
+    check the oracle inventory named:
     characterization tests (run as `python3 -m pytest <file>::<test> -q` or the
     project's runner), corpus differential inputs (drive `$UNDER_TEST_RUN`
     with the input on stdin and compare what a user could observe — exit
     status, machine-readable output — never literal message text), tier
     commands, and the boundary probes. At minimum one row per
     characterization test file plus the differential corpus as a whole.
+    Keep each row command-shaped (seconds, not a tier): every row is run
+    `{{ twin_flake_runs }}` times against the source before anything is
+    compared, and a tier-sized row would spend the gate's time budget there.
 
     **Step 2 — the twin.** Clear stale markers first:
     ```bash
@@ -572,9 +652,11 @@ prompt:
     command that runs the twin, mirroring `{{ source_run_command }}` against
     the copied tree (e.g. source `python -m mytool` → twin
     `PYTHONPATH=.twin python -m mytool`). The validation reads that file's
-    last line; an empty or stale file fails the gate. If the tree is not
-    plain Python (compiled, generated, symlinked, vendored), do NOT force the
-    helper: write the project's own twin command, or declare no twin.
+    last line; an empty or stale file fails the gate. The helper twins
+    PYTHON only (it parses `*.py`); if it reports `PREPARE-FAIL`, or the tree
+    is not plain Python (compiled, generated, symlinked, vendored), do NOT
+    force it and do NOT point the run line at the source: write the project's
+    own twin command, or declare no twin.
     {% elif source_twin_command %}
     Run the project's twin command and capture its LAST stdout line as the
     twin run command:
@@ -584,6 +666,7 @@ prompt:
     Its output before the last line is diagnostics; the last line is the
     contract. A custom command that fails, or whose last line does not run a
     behaviourally identical build, fails this gate — do not paper over it.
+    A custom twin is judged exactly as strictly as the default one.
     {% else %}
     The project declares NO TWIN IS POSSIBLE (`source_twin_command` is
     empty). Do not invent one. Write `{{ workspace }}/03t-twin-gate.md` with
@@ -597,8 +680,21 @@ prompt:
     ```bash
     cd {{ project_root }} && python3 {{ score_dir }}/assets/source_twin.py gate       --checks {{ workspace }}/04b-checks.tsv       --source-cmd "$SRC" --twin-run "$TWIN"       --corpus {{ workspace }}/04-differential/inputs       --marker {{ workspace }}/03t-twin-clear.txt       | tee {{ workspace }}/03t-twin-gate-output.txt
     ```
-    `PORTABLE` checks pass on both builds. Each `TEXT-BOUND` check — it passes
-    on the source and fails on the twin — judges text: **remediate it now**,
+    The gate first runs every check `{{ twin_flake_runs }}` times against the
+    SOURCE. A check with mixed verdicts is `FLAKY`: it cannot agree with
+    itself, so it cannot judge a rewrite. It is listed by name, counted
+    toward nothing, and the final review reports the count. It may not count
+    toward the oracle until it is repaired, or removed with a reason recorded
+    as `check_id<TAB>flaky<TAB><reason>` in `04b-dispositions.tsv` — which the
+    gate accepts only for a check it judged FLAKY itself. A check failing on
+    the source every time is `BROKEN`: fix the check.
+    The gate then refuses, before any check is judged, a twin that IS the
+    source: a twin run line naming the source build, or a twin whose text is
+    identical to the source's on every corpus input (`TWIN-INVALID`, exit 2).
+    A twin that changed nothing proves nothing.
+    `PORTABLE` checks pass on both builds. Each `TEXT-BOUND` check — it
+    passes on the source and fails on the twin, and was verified on its own
+    invocation — judges text: **remediate it now**,
     in the source's own test files, by rewriting the assertion to observe an
     outcome a user could observe (exit status, parsed numeric or structured
     output, a state change), and commit the change on the rewrite branch
@@ -609,7 +705,14 @@ prompt:
     source-internal contract it pins. A `target-form` disposition names the
     per-target form the check takes in the rewrite. `BROKEN` checks fail on
     the source itself: fix them there first. `TWIN-INVALID` means the twin
-    changed behaviour — fix or redeclare the twin command, never the corpus.
+    changed behaviour — on the corpus, or on one check's own invocation
+    (`TWIN-INVALID <check_id>`) — fix or redeclare the twin command, never
+    the check and never the corpus. `UNVERIFIED <check_id>` means the check
+    fails on the twin and has no probe column: add the probe and rerun before
+    you touch the check. `NO-PROBE <check_id>` is a warning that a row was
+    not verified on its own invocation.
+    Order of repair: the twin first (`TWIN-INVALID`), then the probes
+    (`UNVERIFIED`), then the flaky checks, then the checks themselves.
 
     {% if loops.twin_pass < 3 and false %}{% endif %}
     **Step 4 — record.** Write `{{ workspace }}/03t-twin-gate.md`:
@@ -618,7 +721,12 @@ prompt:
     did; the counts come verbatim from
     `{{ workspace }}/03t-twin-gate-record.yaml`. The final review reports
     these counts on its face: runs as is (PORTABLE) / target-specific form /
-    source-internal, and the weakness record when no twin was possible.
+    source-internal, and the weakness record when no twin was possible. It
+    also reports, from the same record, the FLAKY count with each FLAKY
+    check by name (`flaky`, `flaky_list`), the checks removed as flaky
+    (`flaky_removed`), the checks the twin failed (`twin_invalid`) and the
+    rows judged without a probe (`unverified`); the record's `flake_runs` is
+    the number of source runs behind the flake verdicts.
 
     {{ write_to("03t-twin-gate.md") }}
 
@@ -923,7 +1031,14 @@ prompt:
       report the counts from `03t-twin-gate-record.yaml` verbatim on the face
       of this review — checks total, runs as is (PORTABLE), target-specific
       form, source-internal, listed-unremediated, broken — and the named
-      weakness when no twin was possible. An unremediated text-bound count
+      weakness when no twin was possible. Report also, from the same record
+      and on the face of this review, the FLAKY count with every FLAKY check
+      by name (`flaky`, `flaky_list`) and the number of source runs behind
+      it (`flake_runs`): a check that could not agree with itself on the
+      source judged nothing here, and the reader must see how many checks
+      that was. Report the counts of checks removed as flaky
+      (`flaky_removed`), twin-invalid (`twin_invalid`) and judged without a
+      probe (`unverified`) beside them. An unremediated text-bound count
       above zero caps behavioural equivalence at 50 and is called out.
     - target coverage ≥ {{ coverage_floor }}%
     - every specification rule met (11-critique-2.md)
@@ -1088,7 +1203,8 @@ validations:
         --source-cmd {source_run_command} \
         --twin-run "$TWIN_RUN" \
         --corpus "$W/04-differential/inputs" \
-        --marker "$W/03t-twin-clear.txt"
+        --marker "$W/03t-twin-clear.txt" \
+        --flake-runs {twin_flake_runs}
     condition: "stage == 5"
     timeout_seconds: 900
     description: "The twin gate really ran: every check is PORTABLE or dispositioned, or the job fails; an empty twin command must leave the recorded weakness"
