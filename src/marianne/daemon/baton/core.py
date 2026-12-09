@@ -1324,26 +1324,18 @@ class BatonCore:
 
         Declared independence (#607) on the failure walk: a sheet in a
         ``sheet.distinct_models`` group steps past chain entries whose model a
-        peer of the group runs on now, or last succeeded on in this epoch. The
-        same ``independence_taken`` decides it here and at dispatch, so "taken"
-        has one meaning. The occupancy is state-based here: this runs between
+        peer of the group runs on now, or last succeeded on. The same
+        ``independence_taken`` decides it here and at dispatch, so "taken" has
+        one meaning. The occupancy is state-based here: this runs between
         events, when no dispatch pass is in flight.
 
         A sheet that declares nothing gets ``{}``, so its advance is exactly the
         call it always was.
         """
-        group = getattr(sheet, "distinct_model_group", None)
-        if group is None:
-            return {}
-        from marianne.core.sheet import effective_model_key
-        from marianne.daemon.baton.dispatch import independence_taken
+        from marianne.daemon.baton.dispatch import independence_skip
 
-        taken = independence_taken(self, (job_id, sheet.sheet_num), group, {})
-
-        def skip(instrument: str, model: str | None) -> bool:
-            return effective_model_key(instrument, model) in taken
-
-        return {"skip": skip}
+        skip = independence_skip(self, job_id, sheet)
+        return {"skip": skip} if skip is not None else {}
 
     def _advance_rate_limited_sheet(
         self,

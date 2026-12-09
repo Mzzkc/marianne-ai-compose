@@ -262,6 +262,17 @@ def _route_full(
     return limit is not None and model_running.get(key, 0) >= limit
 
 
+def _route_taken(
+    instrument: str,
+    entry_config: dict[str, Any],
+    taken: dict[str, tuple[str, int]],
+) -> bool:
+    """Whether the sheet's `distinct_models` group holds this entry's effective model."""
+    from marianne.core.sheet import effective_model_key
+
+    return effective_model_key(instrument, _entry_model(entry_config)) in taken
+
+
 def _running_index(sheet: SheetExecutionState, chain: list[tuple[str, dict[str, Any]]]) -> int:
     """Position, in the authored chain, of the route the sheet currently stands on."""
     running = (sheet.instrument_name or "", sheet.model)
@@ -282,6 +293,50 @@ def _is_fresh(sheet: SheetExecutionState) -> bool:
     return sheet.current_instrument_index == 0 and not sheet.attempted_in_epoch()
 
 
+def _last_success_route(peer: SheetExecutionState) -> tuple[str, str | None] | None:
+    """Route of a sheet's latest successful attempt, or None when it never succeeded."""
+    for record in reversed(peer.attempt_history):
+        if record.get("success"):
+            return str(record.get("instrument") or ""), record.get("model")
+    return None
+
+
+def _group_holds(
+    baton: BatonCore,
+    job_id: str,
+    sheet: SheetExecutionState,
+    occupied: dict[tuple[str, int], tuple[str, str | None]],
+) -> dict[str, tuple[str, int]]:
+    """Models the sheet's `distinct_models` group holds; empty for an undeclared sheet."""
+    group = sheet.distinct_model_group
+    if group is None or sheet.attempted_in_epoch():
+        return {}
+    return independence_taken(baton, (job_id, sheet.sheet_num), group, occupied)
+
+
+def independence_skip(
+    baton: BatonCore,
+    job_id: str,
+    sheet: SheetExecutionState,
+) -> Callable[[str, str | None], bool] | None:
+    """The failure walk's predicate for a declared sheet, or None for an undeclared one.
+
+    It re-reads the group on every step, so the walk sees a peer that took a
+    model while it ran. "Taken" is ``independence_taken`` here and at dispatch,
+    so it has one meaning.
+    """
+    group = sheet.distinct_model_group
+    if group is None:
+        return None
+    from marianne.core.sheet import effective_model_key
+
+    def skip(instrument: str, model: str | None) -> bool:
+        held = independence_taken(baton, (job_id, sheet.sheet_num), group, {})
+        return effective_model_key(instrument, model) in held
+
+    return skip
+
+
 def independence_taken(
     baton: BatonCore,
     mover: tuple[str, int],
@@ -290,9 +345,16 @@ def independence_taken(
 ) -> dict[str, tuple[str, int]]:
     """Effective models a group's other sheets hold: ``{model key: (job, sheet)}``.
 
-    A peer holds the model it is running on now, or the model of its last
-    attempt when that attempt succeeded in the current dispatch epoch (its
-    output is already part of the run, so a judge must differ from it).
+    A peer holds the model it is running on now, or the model of its latest
+    SUCCESSFUL attempt (its output is already part of the run, so a judge must
+    differ from it). A failure releases nothing; a later success on another
+    model moves the hold.
+
+    The hold does not depend on the epoch stamp of that record. A loop reopens
+    a member into a new dispatch epoch AFTER its attempt was recorded, so
+    between the reopen and its next run the newest record carries the previous
+    epoch: reading only that stamp would free the model exactly while the peer
+    still owns output on it and is about to run again.
     """
     from marianne.core.sheet import effective_model_key
 
@@ -310,11 +372,8 @@ def independence_taken(
             BatonSheetStatus.IN_PROGRESS,
         ):
             held = (peer.instrument_name or "", peer.model)
-        if held is None and peer.attempt_history:
-            last = peer.attempt_history[-1]
-            same_epoch = last.get("epoch", peer.dispatch_epoch) == peer.dispatch_epoch
-            if last.get("success") and same_epoch:
-                held = (str(last.get("instrument") or ""), last.get("model"))
+        if held is None:
+            held = _last_success_route(peer)
         if held is not None:
             taken.setdefault(effective_model_key(held[0], held[1]), (job_id, peer_num))
     return taken
@@ -326,10 +385,13 @@ def _independent_seat(
     sheet: SheetExecutionState,
     config: DispatchConfig,
     model_running: dict[str, int],
-    occupied: dict[tuple[str, int], tuple[str, str | None]],
     demand: _PrimaryDemand,
+    taken: dict[str, tuple[str, int]],
 ) -> tuple[bool, dict[str, object] | None]:
     """Seat a declared-independent sheet on a model none of its group holds.
+
+    ``taken`` is ``_group_holds(...)`` for this sheet, computed once by the
+    caller and shared with every mover in the pass.
 
     Returns ``(ok, details)``. ``ok`` is True when the sheet stands on a free
     model (after a move when it had to). When False the sheet WAITS and
@@ -344,11 +406,6 @@ def _independent_seat(
     """
     from marianne.core.sheet import effective_model_key
 
-    group = sheet.distinct_model_group
-    if group is None or sheet.attempted_in_epoch():
-        return True, None
-    mover = (job_id, sheet.sheet_num)
-    taken = independence_taken(baton, mover, group, occupied)
     if not taken:
         return True, None
     chain = _configured_chain(sheet)
@@ -445,8 +502,17 @@ def _capacity_fallback(
     config: DispatchConfig,
     model_running: dict[str, int],
     demand: _PrimaryDemand,
+    taken: dict[str, tuple[str, int]] | None = None,
 ) -> bool:
-    """Choose the first healthy authored fallback with an available slot."""
+    """Choose the first healthy authored fallback with an available slot.
+
+    ``taken`` names the effective models the sheet's ``distinct_models`` group
+    holds (#607). A declared sheet is never moved onto one: the capacity mover
+    is bound by the declaration exactly like the first seating, so a group
+    whose sheets share one chain order does not follow its first member onto
+    the model that member borrowed. None (the default, for direct callers)
+    refuses nothing.
+    """
     if not _is_fresh(sheet) or not sheet.fallback_chain:
         return False
     chain = _configured_chain(sheet)
@@ -455,6 +521,8 @@ def _capacity_fallback(
         if index == running_index:
             continue
         if not _route_available(baton, instrument, config):
+            continue
+        if taken and _route_taken(instrument, entry_config, taken):
             continue
         if _route_full(instrument, _entry_model(entry_config), config, model_running):
             continue
@@ -471,6 +539,7 @@ def _balance_chain(
     config: DispatchConfig,
     model_running: dict[str, int],
     demand: _PrimaryDemand,
+    taken: dict[str, tuple[str, int]] | None = None,
 ) -> None:
     """Rotate the sheet's chain so the least-loaded entry is its primary.
 
@@ -490,6 +559,7 @@ def _balance_chain(
         (i, inst, cfg) for i, (inst, cfg) in enumerate(chain)
         if i == running_index or (
             _route_available(baton, inst, config)
+            and not (taken and _route_taken(inst, cfg, taken))
             and not demand.reserved_against(sheet, inst, _entry_model(cfg))
         )
     ]
@@ -645,22 +715,26 @@ async def dispatch_ready(
             # still on its primary with no attempt yet is rebalanced, so a
             # sheet that already ran (or fell back) keeps its route; the
             # choice is recorded in the fallback history as "balance".
-            if sheet.balance_chain and _is_fresh(sheet) and sheet.fallback_chain:
-                _balance_chain(baton, sheet, config, model_running, demand)
-
             # Declared independence (#607): a sheet in a `distinct_models` group
             # is never seated on a model another sheet of its group holds. It
             # moves to a free entry of its own chain, or waits. Nothing is
-            # inferred from chain order, `spread` or `balance`.
-            if sheet.distinct_model_group is not None:
+            # inferred from chain order, `spread` or `balance`. The models the
+            # group holds are read ONCE per sheet and bind every mover below,
+            # so a capacity or balance move cannot land the sheet on one either.
+            taken = _group_holds(baton, job_id, sheet, occupied)
+
+            if sheet.balance_chain and _is_fresh(sheet) and sheet.fallback_chain:
+                _balance_chain(baton, sheet, config, model_running, demand, taken)
+
+            if taken:
                 seated, why = _independent_seat(
                     baton,
                     job_id,
                     sheet,
                     config,
                     model_running,
-                    occupied,
                     demand,
+                    taken,
                 )
                 if not seated:
                     _record_dispatch_block(
@@ -683,13 +757,53 @@ async def dispatch_ready(
             if model_limit is not None and model_count >= model_limit:
                 # Capacity is unavailability too (#607). A fresh sheet may use
                 # its first eligible fallback; route and config move together.
-                if _capacity_fallback(baton, sheet, config, model_running, demand):
+                if _capacity_fallback(baton, sheet, config, model_running, demand, taken):
                     instrument = sheet.instrument_name or ""
                     model_key = f"{instrument}:{sheet.model}" if sheet.model else instrument
                     model_limit = config.model_concurrency.get(model_key)
                     if model_limit is None:
                         model_limit = config.instrument_concurrency.get(instrument)
                     model_count = model_running.get(model_key, 0)
+            if model_limit is not None and model_count >= model_limit and taken:
+                # The sheet's own route is full and the capacity mover found no
+                # route the group does not hold. The wait is the declaration's:
+                # every slot the sheet could have taken belongs to a model its
+                # group runs, so name the peer that bars the last candidate
+                # rather than reporting a plain capacity wait.
+                from marianne.core.sheet import effective_model_key
+
+                own_key = effective_model_key(instrument, sheet.model)
+                barred: dict[str, object] | None = None
+                if own_key in taken:
+                    peer_job, peer_sheet = taken[own_key]
+                    barred = {"model_key": own_key, "peer_job": peer_job, "peer_sheet": peer_sheet}
+                else:
+                    for entry_name, entry_config in _configured_chain(sheet):
+                        entry_key = effective_model_key(entry_name, _entry_model(entry_config))
+                        if entry_key != own_key and entry_key in taken:
+                            peer_job, peer_sheet = taken[entry_key]
+                            barred = {
+                                "model_key": entry_key,
+                                "peer_job": peer_job,
+                                "peer_sheet": peer_sheet,
+                                "full_route": own_key,
+                            }
+                            break
+                if barred is not None:
+                    _logger.info(
+                        "dispatch.skip.model_independence",
+                        extra={"job_id": job_id, "sheet_num": sheet.sheet_num, **barred},
+                    )
+                    _record_dispatch_block(
+                        result,
+                        job_id=job_id,
+                        sheet=sheet,
+                        reason="model_independence",
+                        skip_key=f"model_independence:{barred['model_key']}",
+                        details=barred,
+                    )
+                    continue
+
             if model_limit is not None and model_count >= model_limit:
                 _logger.info(
                     "dispatch.skip.model_concurrency",

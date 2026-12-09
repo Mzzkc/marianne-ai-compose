@@ -19,9 +19,11 @@ from pydantic import ValidationError
 from typer.testing import CliRunner
 
 from marianne.cli import app
+from marianne.core.checkpoint import SheetStatus
 from marianne.core.config.job import JobConfig
 from marianne.core.sheet import build_sheets
 from marianne.daemon.baton.adapter import sheets_to_execution_states
+from marianne.daemon.baton.dispatch import independence_taken
 from tests._issue_607_review_harness import (
     SheetAttemptResult,
     baton_for,
@@ -154,6 +156,207 @@ async def test_undeclared_pair_uses_capacity_fallback(tmp_path: Path) -> None:
     _, judge = await dispatch(b, c)
     assert [call[2:4] for call in judge] == [("q", "b")], "both seated on one model"
     assert sheets[1].model == sheets[2].model == "b"
+
+
+# --- every mover honours the declaration, not only the first seating ---------------
+#
+# The tests above give the two sheets OPPOSITE chain orders (or `spread`), so each
+# sheet's authored head is already a different model and no declared sheet ever
+# needs a capacity move. A score that gives both sheets the SAME chain is the
+# ordinary shape: the first sheet's head is free of the group, then the capacity
+# mover sends it to the other model, and the second sheet follows it there. The
+# declaration must bind that move too.
+
+SAME_ORDER = {
+    "maker": {
+        "chain": [
+            {"profile": "p", "config": {"model": "a"}},
+            {"profile": "q", "config": {"model": "b"}},
+        ]
+    },
+    "judge": {
+        "chain": [
+            {"profile": "p", "config": {"model": "a"}},
+            {"profile": "q", "config": {"model": "b"}},
+        ]
+    },
+}
+
+
+def _same_order_pair(tmp_path: Path, *, declared: bool) -> tuple[Any, dict[int, Any]]:
+    per_sheet: dict[str, Any] = {"per_sheet_instruments": {2: "judge"}}
+    if declared:
+        per_sheet["distinct_models"] = [[1, 2]]
+    _, built = build(tmp_path, n=2, instrument="maker", per_sheet=per_sheet, instruments=SAME_ORDER)
+    sheets = sheets_to_execution_states(built)
+    return baton_for(sheets, {2: [1]}), sheets
+
+
+async def test_capacity_move_never_lands_on_a_group_peers_model(tmp_path: Path) -> None:
+    """Maker and judge with ONE chain order: the maker's capacity move frees the other model."""
+    b, sheets = _same_order_pair(tmp_path, declared=True)
+    c = config(model_concurrency={"p:a": 1, "q:b": 2})  # p:a is occupied by another job
+    _, maker = await dispatch(b, c)
+    assert [call[2:4] for call in maker] == [("q", "b")], "nothing is taken yet: maker borrows b"
+
+    await _maker_succeeds(b)
+    _, judge = await dispatch(b, c)
+    assert judge == [], "the judge's head a is occupied and b is the maker's model"
+    assert sheets[2].dispatch_blocked_reason == "model_independence"
+    assert sheets[2].dispatch_blocked_details["peer_sheet"] == 1
+    assert route(sheets[2]) == ("p", "a"), "waiting does not rewrite the authored route"
+
+    assert c.active_executions is not None
+    c.active_executions.clear()  # p:a frees: the judge runs on its own authored head
+    _, judge = await dispatch(b, c)
+    assert [call[2:4] for call in judge] == [("p", "a")]
+    assert (sheets[1].model, sheets[2].model) == ("b", "a")
+    assert not sheets[2].dispatch_blocked_reason
+
+
+async def test_same_order_pair_undeclared_still_shares(tmp_path: Path) -> None:
+    """Control: the same score without the declaration keeps capacity fallback."""
+    b, sheets = _same_order_pair(tmp_path, declared=False)
+    c = config(model_concurrency={"p:a": 1, "q:b": 2})
+    _, maker = await dispatch(b, c)
+    assert [call[2:4] for call in maker] == [("q", "b")]
+    await _maker_succeeds(b)
+    _, judge = await dispatch(b, c)
+    assert [call[2:4] for call in judge] == [("q", "b")], "both seated on one model"
+    assert sheets[1].model == sheets[2].model == "b"
+    assert not sheets[2].dispatch_blocked_reason
+
+
+async def test_capacity_move_keeps_fan_out_voices_on_distinct_models(tmp_path: Path) -> None:
+    """Two declared voices of one fan-out with ONE chain order: never both on b."""
+    _, built = build(
+        tmp_path,
+        per_sheet={"fan_out": {1: 2}, "distinct_models": [[1]]},
+        chains=SAME_ORDER["maker"]["chain"],
+    )
+    sheets = sheets_to_execution_states(built)
+    assert {s.distinct_model_group for s in sheets.values()} == {0}
+    b = baton_for(sheets)
+    c = config(model_concurrency={"p:a": 1, "q:b": 3})  # p:a occupied; b has two free slots
+    _, calls = await dispatch(b, c)
+    assert [call[2:4] for call in calls] == [("q", "b")], "one voice borrows b; the other waits"
+    waiting = [n for n, s in sheets.items() if s.dispatch_blocked_reason == "model_independence"]
+    assert len(waiting) == 1, {n: s.dispatch_blocked_reason for n, s in sheets.items()}
+
+    assert c.active_executions is not None
+    c.active_executions.clear()  # p:a frees
+    _, calls = await dispatch(b, c)
+    assert [call[2:4] for call in calls] == [("p", "a")]
+    assert len({s.model for s in sheets.values()}) == 2
+
+
+async def test_balance_move_never_lands_on_a_group_peers_model(tmp_path: Path) -> None:
+    """The `balance` mover is bound by the declaration like the capacity mover.
+
+    Both chains are authored a, b. The maker's head a carries another job's
+    load, so balance rotates the maker to the idle b. The judge's head a is
+    then the IDLE entry and b the loaded one: left alone, balance would send
+    the judge to a. a is not the maker's model, so this seats the judge on a.
+    The declaration binds the OTHER way round here, and the test below pins
+    the case where balance would follow the maker.
+    """
+    _, built = build(
+        tmp_path,
+        n=2,
+        instrument="maker",
+        per_sheet={"per_sheet_instruments": {2: "judge"}, "distinct_models": [[1, 2]]},
+        instruments={name: {**alias, "select": ["balance"]} for name, alias in SAME_ORDER.items()},
+    )
+    sheets = sheets_to_execution_states(built)
+    assert all(s.balance_chain for s in sheets.values()), [s.balance_chain for s in sheets.values()]
+    b = baton_for(sheets, {2: [1]})
+    # a is 3/4 busy elsewhere; b idle.
+    c = config(
+        model_concurrency={"p:a": 4, "q:b": 4},
+        active_executions={
+            ("other", 1): ("p", "a"),
+            ("other", 2): ("p", "a"),
+            ("other", 3): ("p", "a"),
+        },
+    )
+    _, maker = await dispatch(b, c)
+    assert [call[2:4] for call in maker] == [("q", "b")], "balance moves the maker to the idle b"
+    assert sheets[1].instrument_fallback_history[-1]["reason"] == "balance"
+
+    await _maker_succeeds(b)
+    # b is now the maker's model and a is idle (the other job left): nothing bars a.
+    assert c.active_executions is not None
+    c.active_executions.clear()
+    _, judge = await dispatch(b, c)
+    assert [call[2:4] for call in judge] == [("p", "a")], judge
+    assert (sheets[1].model, sheets[2].model) == ("b", "a")
+    assert not sheets[2].dispatch_blocked_reason
+
+
+async def test_balance_does_not_follow_a_peer_onto_its_model(tmp_path: Path) -> None:
+    """Balance prefers the idle b; b is the maker's model, so the judge takes a instead."""
+    maker = state(1, (("q", "b"), ("p", "a")), distinct_model_group=0, balance_chain=True)
+    judge = state(2, (("q", "b"), ("p", "a")), distinct_model_group=0, balance_chain=True)
+    b = baton_for({1: maker, 2: judge}, {2: [1]})
+    b._jobs["j"].sheets[1].attempt_history.append(
+        {"attempt": 1, "epoch": 0, "instrument": "q", "model": "b", "success": True}
+    )
+    b._jobs["j"].sheets[1].status = SheetStatus.COMPLETED
+    # a is 3/4 busy elsewhere; b idle: balance alone would keep the judge on its
+    # idle head b. b is the maker's model, so the judge moves to a.
+    c = config(
+        model_concurrency={"p:a": 4, "q:b": 4},
+        active_executions={
+            ("other", 1): ("p", "a"),
+            ("other", 2): ("p", "a"),
+            ("other", 3): ("p", "a"),
+        },
+    )
+    _, calls = await dispatch(b, c)
+    assert [call[2:4] for call in calls] == [("p", "a")], calls
+    assert judge.model == "a", judge.model
+    assert judge.instrument_fallback_history[-1]["reason"] == "independence"
+    assert not any(h.get("reason") == "balance" for h in judge.instrument_fallback_history)
+    assert not judge.dispatch_blocked_reason
+
+
+async def test_undeclared_balance_keeps_its_idle_head(tmp_path: Path) -> None:
+    """Control for the test above: undeclared, balance keeps the judge on the idle b."""
+    maker = state(1, (("q", "b"), ("p", "a")), balance_chain=True)
+    judge = state(2, (("q", "b"), ("p", "a")), balance_chain=True)
+    b = baton_for({1: maker, 2: judge}, {2: [1]})
+    b._jobs["j"].sheets[1].attempt_history.append(
+        {"attempt": 1, "epoch": 0, "instrument": "q", "model": "b", "success": True}
+    )
+    c = config(
+        model_concurrency={"p:a": 4, "q:b": 4},
+        active_executions={
+            ("other", 1): ("p", "a"),
+            ("other", 2): ("p", "a"),
+            ("other", 3): ("p", "a"),
+        },
+    )
+    _, calls = await dispatch(b, c)
+    assert [call[2:4] for call in calls] == [("q", "b")], calls
+    assert not judge.instrument_fallback_history
+
+
+async def test_a_reopened_peer_still_holds_the_model_it_ran_on(tmp_path: Path) -> None:
+    """A loop reopens a group member into a new epoch before it runs again.
+
+    Its earlier turn's output is part of the run, and it will run once more. The
+    model it succeeded on stays taken through that window: "taken" follows the
+    peer's successful attempts, not only its newest record's epoch stamp.
+    """
+    maker = state(1, distinct_model_group=0)
+    maker.attempt_history.append(
+        {"attempt": 1, "epoch": 0, "instrument": "p", "model": "a", "success": True}
+    )
+    maker.dispatch_epoch = 1  # reopened by the flow; not yet run in this epoch
+    voice = state(2, (("p", "a"), ("q", "b")), distinct_model_group=0)
+    b = baton_for({1: maker, 2: voice})
+    taken = independence_taken(b, ("j", 2), 0, {})
+    assert taken == {"a": ("j", 1)}, taken
 
 
 async def test_declared_pair_with_free_heads_runs_on_authored_distinct_models(
