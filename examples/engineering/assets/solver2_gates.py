@@ -161,29 +161,159 @@ class Profile:
         return str(value), reason
 
 
+STATUSES = ("PASSED", "FAILED-AS-ASSERTED", "FAILED-OTHER")
+_REPORT_KINDS = ("passed", "assertion", "import-error", "fixture-error", "error")
+_REPORT_OUTCOMES = ("passed", "failed", "skipped")
+
+
+def _is_under(path: Path, root: Path) -> bool:
+    """True when ``path`` is ``root`` or lies beneath it — by path ancestry
+    on resolved paths, never by string prefix (``calc2/`` is not ``calc/``)."""
+    try:
+        resolved = path.resolve()
+        base = root.resolve()
+    except OSError:
+        return True  # an unresolvable path is unknown: never attributed outside
+    return resolved == base or base in resolved.parents
+
+
+def sut_paths(project_root: Path, source_roots: list[str]) -> list[Path]:
+    """The system-under-test trees, resolved against the project root."""
+    return [(project_root / Path(root)).resolve() for root in source_roots]
+
+
+def assertion_provenance(
+    entry: dict[str, Any], project_root: Path, source_roots: list[str]
+) -> tuple[bool, str]:
+    """May this ``kind: assertion`` entry be trusted as the TEST's expectation?
+
+    The adapter proves the exception's TYPE; only the tool knows which trees a
+    fix may touch. An assertion raised inside a source root is the system
+    under test's invariant firing before the test's own expectation evaluated,
+    so it is never "failed as asserted". The whole propagation chain is
+    examined, not only the raising frame: an application frame under a source
+    root that carries an assertion raised by an external helper is the same
+    defect wearing a helper's file name.
+
+    Returns ``(trusted, why_not)``. Unknown or missing provenance is refused:
+    an entry that cannot be attributed is never admitted.
+    """
+    roots = sut_paths(project_root, source_roots)
+    raw_paths = entry.get("failure_paths")
+    paths: list[str] = []
+    for raw in raw_paths if isinstance(raw_paths, list) else []:
+        if not isinstance(raw, str) or not raw:
+            return False, "provenance has a non-path entry"
+        paths.append(raw)
+    crash = entry.get("crash_path")
+    if not isinstance(crash, str) or not crash:
+        return False, "provenance is missing a crash path"
+    if not paths:
+        return False, "provenance is missing the failure path list"
+    if crash not in paths:
+        # the recorded origin must be a frame the runner actually reported
+        return False, "provenance crash path is not on the reported traceback"
+    for raw in paths:
+        path = Path(raw)
+        if not path.is_absolute():
+            path = project_root / path
+        for root in roots:
+            if _is_under(path, root):
+                # GUARD-SUT-PROVENANCE: an application frame under a source
+                # root carries the escaping assertion.
+                return False, f"assertion escapes inside the system under test ({root.name}/)"
+    return True, ""
+
+
+def bound_status(
+    status: str, entry: dict[str, Any], project_root: Path, source_roots: list[str]
+) -> tuple[str, str]:
+    """Cap a profile's classify result with the tool's conservative bounds.
+
+    A profile maps runner facts to a status; the tool decides whether the
+    facts SUPPORT the status. Whatever the expression says:
+
+    * ``PASSED`` needs ``outcome == passed``, ``kind == passed`` and a
+      complete call-phase pass — a skip, an xfail or a missing phase is never
+      a pass;
+    * ``FAILED-AS-ASSERTED`` needs ``outcome == failed``, ``kind == assertion``
+      in the ``call`` phase, and provenance outside every source root;
+    * anything else, including unknown kinds/outcomes, is ``FAILED-OTHER``.
+    """
+    outcome = entry.get("outcome")
+    kind = entry.get("kind")
+    phase = entry.get("phase")
+    if status == "PASSED":
+        if outcome == "passed" and kind == "passed" and phase == "call":
+            return "PASSED", ""
+        return "FAILED-OTHER", _bound_reason(entry, "reported not a clean pass")
+    if status == "FAILED-AS-ASSERTED":
+        if outcome == "skipped":
+            return "FAILED-OTHER", "skipped (no verdict)"
+        if outcome != "failed" or kind != "assertion":
+            return "FAILED-OTHER", _bound_reason(entry, "not a failed assertion")
+        if phase != "call":
+            return "FAILED-OTHER", f"assertion outside the call phase ({phase})"
+        if entry.get("lifecycle"):
+            # GUARD-LIFECYCLE-REFUSAL: an assertion in a test whose lifecycle
+            # was not clean (a second phase failed, a phase is missing) is
+            # never the test's own single expectation failing.
+            return "FAILED-OTHER", f"{entry['lifecycle']}"
+        trusted, why_not = assertion_provenance(entry, project_root, source_roots)
+        if not trusted:
+            return "FAILED-OTHER", f"error ({why_not})"
+        return "FAILED-AS-ASSERTED", ""
+    if status == "FAILED-OTHER":
+        return "FAILED-OTHER", str(kind or "unknown")
+    return "FAILED-OTHER", f"classify hook returned {status!r}"
+
+
+def _bound_reason(entry: dict[str, Any], lead: str) -> str:
+    outcome = entry.get("outcome")
+    kind = entry.get("kind")
+    return f"{lead}: outcome={outcome!r} kind={kind!r} phase={entry.get('phase')!r}"
+
+
 def classify_report(
-    report_path: Path, test_id: str, profile: Profile, run_note: str
+    report_path: Path,
+    test_id: str,
+    profile: Profile,
+    run_note: str,
+    project_root: Path | None = None,
 ) -> tuple[str, str]:
     """Read one test's verdict from the report file the run hook wrote.
 
-    The report is a JSON array of entries (the bundled pytest plugin writes
-    one per test with ``nodeid``, ``outcome``, ``kind``, ``longrepr``). A
-    run that produced no report, or no entry for the test, is FAILED-OTHER:
-    a captured rc is not an enforced rc, and absence of a verdict is never
-    a pass (learning 51).
+    The report is a JSON array with exactly ONE final entry for the test id
+    (the bundled pytest adapter folds every lifecycle phase into it). A run
+    that produced no report, no entry, a duplicate entry, or a malformed
+    entry is FAILED-OTHER: a captured rc is not an enforced rc, and absence
+    of a verdict is never a pass (learning 51). The profile's classify hook
+    maps the entry's facts to a status, and ``bound_status`` caps that result
+    so no expression can call a skip a pass or a SUT assertion a test's.
     """
     if not report_path.is_file():
         return "FAILED-OTHER", f"{run_note}: no report file was written"
     try:
         entries = json.loads(report_path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, UnicodeDecodeError):
         return "FAILED-OTHER", f"{run_note}: report file is not valid JSON"
     if not isinstance(entries, list):
         return "FAILED-OTHER", f"{run_note}: report is not a JSON array"
-    for entry in entries:
-        if isinstance(entry, dict) and entry.get("nodeid") == test_id:
-            return profile.classify(entry)
-    return "FAILED-OTHER", f"{run_note}: no report entry for this test id"
+    matches = [
+        entry for entry in entries if isinstance(entry, dict) and entry.get("nodeid") == test_id
+    ]
+    if not matches:
+        return "FAILED-OTHER", f"{run_note}: no report entry for this test id"
+    if len(matches) > 1:
+        return "FAILED-OTHER", f"{run_note}: {len(matches)} report entries for this test id"
+    entry = matches[0]
+    if entry.get("outcome") not in _REPORT_OUTCOMES:
+        return "FAILED-OTHER", f"{run_note}: unknown report outcome {entry.get('outcome')!r}"
+    if entry.get("kind") not in _REPORT_KINDS and entry.get("outcome") != "skipped":
+        return "FAILED-OTHER", f"{run_note}: unknown report kind {entry.get('kind')!r}"
+    status, _reason = profile.classify(entry)
+    root = project_root if project_root is not None else Path.cwd()
+    return bound_status(status, entry, root, profile.source_roots)
 
 
 # ── small shared helpers ────────────────────────────────────────────────────
@@ -276,7 +406,7 @@ def _run_one_test(
     stdout = proc.stdout
     if len(stdout) > _EVIDENCE_CHARS:
         stdout = stdout[:_EVIDENCE_CHARS] + "\n<truncated>"
-    status, reason = classify_report(report_path, test_id, profile, full)
+    status, reason = classify_report(report_path, test_id, profile, full, project_root)
     evidence = full + (f"\n{stdout}" if stdout else "")
     return status, reason, evidence, proc.returncode
 

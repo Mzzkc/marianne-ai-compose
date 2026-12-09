@@ -1,8 +1,8 @@
 diff --git a/calc/core.py b/calc/core.py
-index 926aa4e..a3f3f25 100644
+index e47cfbb..04c9f9e 100644
 --- a/calc/core.py
 +++ b/calc/core.py
-@@ -1,9 +1,6 @@
+@@ -1,19 +1,13 @@
 -"""Integer addition. Known bug: an off-by-one shift (issue fixture)."""
 +"""Integer addition. The off-by-one shift is fixed."""
  
@@ -15,3 +15,16 @@ index 926aa4e..a3f3f25 100644
 -    return a + b + 1
 +    """Return the sum of a and b."""
 +    return a + b
+ 
+ 
+ def require_positive(value: int) -> int:
+-    """Reject a negative argument.
+-
+-    BUG: returns negative input unchanged instead of raising. The fix must
+-    raise ValueError for it — a fix whose effect is an exception, so its test
+-    is an expected-exception test.
+-    """
++    """Reject a negative argument."""
++    if value < 0:
++        raise ValueError("value must be positive")
+     return value

@@ -185,17 +185,51 @@ Issue-solver v2 step 1: a fix loop is only test-driven by proof if a machine, no
 - **`freeze --state DIR`** discovers — never hand-lists — every input the new tests read outside the system under test: the test files, their ancestor `conftest.py` chain, every project module the tests import (transitively, by AST), and static fixture/golden documents the tests or their conftests name by path. Each is sha256-pinned into `state/pins.json`; the source roots' tracked diff plus HEAD sha are saved as the revert base. **`check --state DIR`** re-derives and re-hashes the same set and refuses on any pinned input modified, removed, or joined by a new readable file — a pin set over test modules alone is a gate a builder walks around (GH #518).
 - **`green --state DIR`** requires every recorded-red test to pass AND every baseline-green test to stay green. **`revert --state DIR`** copies the project to a scratch tree (under `$MARIANNE_SCRATCH`), reverse-applies the current fix diff, re-applies the frozen base patch, and re-runs the new tests: each must fail again. A test that still passes with the fix removed is reported `SURVIVED` and fails the gate — the fix was not what made it pass.
 
-Verdicts cite the command that produced them, and exit codes carry the contract: 0 holds, 1 refused, 2 a named input is missing/empty/malformed ("did not run" never passes). Timeouts are enforced by the tool and classified FAILED-OTHER.
+Verdicts cite the command that produced them, and exit codes carry the contract: 0 holds, 1 refused, 2 a named input is missing/empty/malformed ("did not run" never passes). A hook that exceeds `--timeout` is classified `FAILED-OTHER (timeout)` and refused. **Known gap (open):** the deadline stops the gate's wait, not the hook's process tree — a timed-out runner can outlive the gate. Do not rely on the timeout as process containment until the supervisor lands.
 
 **The three hooks a non-pytest project must supply** (a JSON profile file):
 
 1. **`list_tests`** — a shell command run from the project root that prints one test id per line (ids must contain a path-like separator; the tool matches its own test list against it).
-2. **`run_test`** — a shell command that runs exactly one test id (`{test_id}` substitutes; `{test_cwd}` the project root) and writes a JSON report of entries `{"nodeid", "outcome", "kind"}` to the path in the environment variable `SOLVER2_REPORT` the tool sets. The shipped pytest profile uses the bundled `solver2_report_plugin.py` for this (loaded via `{plugin}` and `plugin_relpath`, so no conftest change in the target project).
-3. **`classify`** — a Python expression over one report entry (fields `outcome`, `kind`, `nodeid`) returning `PASSED`, `FAILED-AS-ASSERTED` or `FAILED-OTHER`. Assertion-ness must come from the runner's own report, never output heuristics — an import error must not be able to pose as an assertion failure.
+2. **`run_test`** — a shell command that runs exactly one test id (`{test_id}` substitutes; `{test_cwd}` the project root) and writes a JSON report to the path in the environment variable `SOLVER2_REPORT` the tool sets: exactly **one final entry for that id** (the runner's setup/call/teardown reports folded), with these fields:
+
+   | field | must be |
+   | --- | --- |
+   | `nodeid` | the id exactly as `list_tests` yields it |
+   | `outcome` | the faithful folded verdict: `passed` / `failed` / `skipped` — anything but `passed` is no pass; a skip or an xfail is `skipped` |
+   | `kind` | `passed` / `assertion` / `import-error` / `fixture-error` / `error` — a **typed** runner fact, never read from message text |
+   | `phase` | `setup` / `call` / `teardown` — the phase whose report decided the outcome |
+   | `crash_path` | the file of the statement that raised (for an expected-exception construct, the file of the `with` statement) |
+   | `failure_paths` | every file on the escaping traceback, outermost frame first |
+   | `longrepr` | optional diagnostic text; **no gate decision reads it** |
+
+   The shipped pytest profile uses the bundled `solver2_report_plugin.py` for this (loaded via `{plugin}` and `plugin_relpath`, so no conftest change in the target project). A language without file paths must supply an equivalent source-ownership mapping through its own adapter.
+3. **`classify`** — a Python expression over one report entry returning `PASSED`, `FAILED-AS-ASSERTED` or `FAILED-OTHER`. The expression maps facts; the **tool caps the result** (below), so an over-permissive expression cannot promote a skip or an unattributed failure. `longrepr` is never a decision input.
+
+**"Failed as asserted" is a property the tool enforces, not a word the profile says.** Whatever `classify` returns, the tool grants `FAILED-AS-ASSERTED` only when all of these hold, and downgrades anything else to `FAILED-OTHER`:
+
+- `outcome` is `failed` and `kind` is `assertion`, in the `call` phase, with no other lifecycle phase failed or missing;
+- the entry's provenance is complete (`crash_path` on the reported traceback, a non-empty `failure_paths`) and **no path on it lies under a `source_roots` entry** (resolved by path ancestry, not string prefix);
+- exactly one entry exists for the id, with a known `outcome` and `kind`.
+
+`PASSED` likewise requires `outcome == passed`, `kind == passed` and the `call` phase. Unknown, missing or duplicate facts fail closed. Reports written by an older or third-party adapter without `phase` / `crash_path` / `failure_paths` are therefore refused as assertions until the adapter supplies them — an additive schema change, made deliberately rather than by silently trusting old reports.
+
+**Edge decisions, each with a control in `tests/test_solver2_gates_612.py`:**
+
+| case | decision | control |
+| --- | --- | --- |
+| `pytest.raises` and the exception is **not** raised | **assertion, admitted** — the runner's own unmet-expectation report, identified by code-object identity and the `exc_type is None` frame fact, never by its message text | `test_raises_missing_exception` |
+| asserting through a helper or custom matcher | **assertion, admitted** when it raises the runner's assertion type from outside `source_roots` (a subclass counts; unittest and hamcrest qualify); another type, or support inside `source_roots`, is **error, refused** | `test_helper_and_matcher_assertions` |
+| a deliberate `pytest.fail(...)` | **error, refused** — it proves only that `fail` was called; a forged did-not-raise message changes nothing | `test_deliberate_fail_is_error` |
+| an assertion inside the code under test | **error, refused** — the test's own expectation never evaluated; also refused when the SUT reaches an external assertion helper (the whole chain is examined) | `test_sut_assertion_is_error` |
+| a bug whose fix is to raise | **RED admitted** on missing-exception evidence, **GREEN** after the fix raises, **RE-FAILED under REVERT** | `test_expected_raise_fix_cycle` |
+
+Also decided: a *different* exception escaping `pytest.raises(ValueError)` is **error, refused** (`test_raises_wrong_exception`). **Accepted limit:** a hand-raised `AssertionError` outside `source_roots` is admitted — the adapter proves an exception's type and origin, not that an `assert` statement produced it; telling them apart would mean parsing test source and would refuse every matcher library. Forging the type is equivalent to writing a fake assert, which no runner-side gate can see.
+
+**Moving assertion helpers:** a project that keeps them under a `source_roots` entry will have genuine helper asserts refused. That is the correct reading of `source_roots` — a helper the fix may touch is part of the system under test — and the migration is to move the helper outside it.
 
 A profile also names `source_roots`: the trees a fix may touch (the system under test). Everything else the tests read is pinned. **Honest boundary:** dynamic imports (`importlib`, `__import__`, string-built module names) are outside AST discovery; if a project needs them pinned, its profile's hooks must surface them — the tool documents this rather than silently trusting discovery.
 
-Self-test: `tests/test_solver2_gates_612.py` runs the gates as a subprocess against a seeded fixture project (`tests/fixtures/solver2_gates_project/`) with a real bug and a fix patch; every ACCEPT control has both surfaces — it passes with its guard and fails under a named mutation (a test edited to pass pre-fix, an import error at run time, an unmapped criterion, a golden file edited after freeze, an imported helper edited after freeze, no fix applied, a test that survives revert).
+Self-test: `tests/test_solver2_gates_612.py` runs the gates as a subprocess against a seeded fixture project (`tests/fixtures/solver2_gates_project/`) with a real bug and a fix patch; every ACCEPT control has both surfaces — it passes with its guard and fails under a named mutation (a test edited to pass pre-fix, an import error at run time, an unmapped criterion, a golden file edited after freeze, an imported helper edited after freeze, no fix applied, a test that survives revert). Round 2 adds a mutation ledger for the classification and lifecycle guards: each ledger row copies the asset bundle, removes **one** named guard (its anchor must occur exactly once), runs the *same* control against the mutant and requires the control's own behavioural assertion to fail naming the guard-removed behaviour — a mutant that merely crashes the tool is not a kill. A missing or ambiguous anchor is itself a failure, never a pass.
 
 ## Patterns Demonstrated
 
