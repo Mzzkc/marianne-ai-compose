@@ -359,10 +359,16 @@ out stands for all of its voices. Dispatch never seats two sheets of a group on
 one effective model (the model a chain entry names, or its profile when it
 names none). A sheet whose model a group peer holds moves to a free entry of its
 own chain (fallback history reason `independence`) or waits, which `mzt status`
-shows as `waiting for a distinct model: <model> is held by sheet <n>`. The wait
-ends when the peer finishes; a peer that has succeeded keeps its model for the
-rest of the epoch, so a judge still differs from the work it judges. Without
-the key nothing changes.
+shows as `waiting for a distinct model: <model> is held by sheet <n>`. The
+declaration binds every route a sheet can be moved to, not only where it starts:
+capacity fallback and `balance` never move a sheet onto a model its group holds.
+So two sheets that share one chain order stay apart as well: when the first has
+borrowed the second model, the second waits on its own, `mzt status` showing
+`waiting for <model> to free, or for a distinct model: <model> is held by sheet
+<n>`, since either one ends the wait. The wait ends when the peer finishes; a
+peer that has succeeded keeps that model until it succeeds on another, across
+flow reopens, so a judge still differs from the work it judges. Without the key
+nothing changes.
 
 `mzt validate` refuses (V352) a stage the score does not have, a group of fewer
 than two sheets, a sheet in two groups, and a group no assignment of the sheets'
