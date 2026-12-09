@@ -325,6 +325,36 @@ async def test_balance_does_not_follow_a_peer_onto_its_model(tmp_path: Path) -> 
     assert not judge.dispatch_blocked_reason
 
 
+async def test_balance_never_even_visits_a_group_peers_model(tmp_path: Path) -> None:
+    """Balance's own choice is bound: it does not rotate onto a peer's model and rely on
+    the first-seating check to rotate the sheet back.
+
+    The judge stands on a, which is free and independent. b is LESS loaded, so
+    `balance` alone would rotate the judge to b, the maker's model; the seating
+    check would then rescue it to a again. The route would end up right and the
+    history would show a sheet that visited its peer's model. With the group
+    known to the balance mover the sheet never leaves a and writes no record.
+    """
+    maker = state(1, (("q", "b"), ("p", "a")), distinct_model_group=0, balance_chain=True)
+    maker.attempt_history.append(
+        {"attempt": 1, "epoch": 0, "instrument": "q", "model": "b", "success": True}
+    )
+    b_record = maker.attempt_history
+    assert b_record and b_record[-1]["model"] == "b"
+    judge = state(2, (("p", "a"), ("q", "b")), distinct_model_group=0, balance_chain=True)
+    b = baton_for({1: maker, 2: judge}, {2: [1]})
+    b._jobs["j"].sheets[1].status = SheetStatus.COMPLETED
+    # a carries some load and b less: balance alone prefers b.
+    c = config(
+        model_concurrency={"p:a": 4, "q:b": 4},
+        active_executions={("other", 1): ("p", "a"), ("other", 2): ("p", "a")},
+    )
+    _, calls = await dispatch(b, c)
+    assert [call[2:4] for call in calls] == [("p", "a")], calls
+    assert judge.instrument_fallback_history == [], judge.instrument_fallback_history
+    assert not judge.dispatch_blocked_reason
+
+
 async def test_undeclared_balance_keeps_its_idle_head(tmp_path: Path) -> None:
     """Control for the test above: undeclared, balance keeps the judge on the idle b."""
     maker = state(1, (("q", "b"), ("p", "a")), balance_chain=True)
