@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Provider reset timezone (GH #608).** `cli.errors.reset_timezone` and
+  `http.errors.reset_timezone` accept an IANA zone or signed `HH:MM` offset.
+  Dated reset statements use that clock, or an explicit text zone, across CLI,
+  interactive and OpenAI-compatible execution. Unknown dated clocks wait 60
+  seconds before a fresh invocation; known instants use a one-second floor and
+  one-day ceiling. V353 warns for used profiles recognising dated resets without
+  a zone. The Z.AI dated messages in the Claude Code/OpenCode builtins declare
+  `+08:00`. Existing relative and wall-clock clamps retain their meaning.
+
+
 ### Added
 - **Loop iteration cap from a prompt variable (GH #568).** A loop's `max_iterations` — and its `count` — may be a quoted reference to one `prompt.variables` entry, `max_iterations: '{{ max_passes }}'` (dotted `{{ book.count }}` allowed), resolved when the score loads, before the loop model validates, to an integer; the variable must be an integer or a string of ASCII digits in `1`-`10000` (surrounding whitespace and leading zeroes are ignored; signs are refused), and the reference must be bare — no filters or arithmetic. An undeclared name, a non-integer or an out-of-range value is a new coded error, **V351** — one issue per failing loop and field, `metadata.span` the loop key as written — instead of a pydantic `int_parsing` trace. Literal caps and `cost_limit_usd` are unchanged (a literal `count` still has no upper bound), and the field types stay `int`: the baton sees a resolved cap exactly as a literal one. The cap is fixed per run: `mzt run --var` merges after it is resolved and cannot change it, while `until`'s `var.x` expressions still read `--var`, whose values are strings and must be compared as text. The #569 fan-out resolver was generalised to one `resolve_variable_integer` (bound, noun, check) shared by the fan-out width and both loop fields, with the fan-out contract byte-identical.
 - **Stage-keyed cadenzas (GH #571).** `movements.<stage>.cadenzas` declares context injections that reach every voice of a movement — the same stage namespace `sheet.fan_out` and loop spans use — instead of hand-expanding concrete sheet numbers under fan-out. Items are prelude-shaped InjectionItems; a `voice: N` field (movement cadenzas only, 1-based fan-out instance; reported as a V010 warning and stripped under `sheet.prelude`/`sheet.cadenzas`) narrows one item to one voice, and paths may template on the `{{ voice }}` positional variable. A sheet reads its prelude, its movement's items, then its `sheet.cadenzas[sheet_num]` items. `sheet.cadenzas` keys stay **concrete** sheet numbers, also after fan-out, so no shipped score re-points (V225 now names the movement home for concrete-keyed authors). Validators see the movement items: V216 (a stage with no sheet, a voice above the count), V108/V334 (once per stage and item, labelled `cadenza (stage N)`, with the declared-product exemption kept), V109 (judged per voice, one finding per stage and item) and V004 (home-absolute paths). Delivery is resolved when a sheet is built or previewed, never copied into `sheet.cadenzas`, so cadenza delivery is unchanged by a `mzt resume --no-reload` (which re-validates the expanded snapshot) or a `to_yaml()` round trip.

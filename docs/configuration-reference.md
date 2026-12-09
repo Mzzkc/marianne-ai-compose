@@ -2260,3 +2260,49 @@ when it still has a member sheet >= N.
 
 See [convergence-loop](https://github.com/Mzzkc/marianne-ai-compose/blob/main/examples/patterns/convergence-loop.yaml) for a
 CLI-only score with a file expression and failure escalation.
+
+
+### Provider reset clock (`reset_timezone`, GH #608)
+
+Instrument profiles declare the clock used by unzoned **dated** reset messages
+such as `Your limit will reset at 2026-12-09 07:34:25`. Set
+`cli.errors.reset_timezone` beside `rate_limit_patterns`, or
+`http.errors.reset_timezone` for an OpenAI-compatible profile:
+
+```yaml
+cli:
+  errors:
+    reset_timezone: "+08:00"  # or Asia/Shanghai
+    rate_limit_patterns:
+      - "Your limit will reset at"
+```
+
+The value is an IANA zone name (`UTC`, `Asia/Shanghai`) or a quoted signed
+`HH:MM` offset (hours 00–23, minutes 00–59). Invalid values fail profile loading.
+An explicit zone in the dated message takes precedence. An unknown explicit
+zone does not borrow the profile's zone. Relative durations and existing
+wall-clock forms keep their existing interpretation and clamps.
+
+Known dated instants use UTC elapsed seconds, with a one-second floor and
+one-day ceiling. An ambiguous IANA local time chooses the earliest valid
+instant; a nonexistent local time triggers a short recheck. For parser API
+users, an aware `now` is preferred; a naive supplied `now` means UTC for dated
+forms. The host's timezone does not define the provider's clock.
+
+Omitted or `null` means **unknown**: an unzoned dated message waits 60 seconds,
+then the existing expiry/dispatch path invokes the route afresh. Another refusal
+schedules another bounded wait. This is the existing retry mechanism, not a
+single-probe ramp or quota backoff policy. `mzt validate` emits WARNING V353 for
+used primary/fallback profiles whose patterns recognise supported unzoned dated
+reset wording but have no zone, including interactive screen patterns. Generic
+rate-limit patterns and explicit-text-zone-only patterns do not warn. This
+heuristic cannot infer every possible regex's intent; unused installed profiles
+are outside this score validation surface.
+
+The shipped `claude-code` and `opencode` profiles declare `"+08:00"` for the
+Z.AI coding-plan dated refusal evidenced in issue #608. This does not infer a
+provider from a model name. Override or clear the setting in a profile serving a
+different clock; other builtins remain unset. Whole-file profile shadowing can
+hide a builtin's zone. `extends` inherits it, and explicit `null` clears it.
+This is a profile setting; score-level `rate_limit:` keys remain separate and
+reserved where documented.

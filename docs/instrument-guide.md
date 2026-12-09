@@ -805,6 +805,7 @@ rather than 0, and `mzt status` warns that cost is unknown, not free. A user-lay
 | Field | Default | Description |
 |-------|---------|-------------|
 | `success_exit_codes` | `[0]` | Exit codes that indicate success |
+| `reset_timezone` | `null` | Provider clock for unzoned dated resets: IANA name or signed `HH:MM` offset. Unknown clocks wait 60 seconds and recheck; see the provider reset clock section. |
 | `rate_limit_patterns` | `[]` | Regex patterns indicating rate limiting. Scanned against stderr, and for a `json`/`jsonl` output profile also against the error text of the structured stream's terminal record (`error`/`message`/`codex_error_info` keys, and the `result` text of a Claude Code terminal object with `is_error: true`), never against agent prose: Codex `--json` reports a quota refusal as the last JSONL record on stdout with an empty stderr, and Claude Code reports its weekly limit as `api_error_status: 429` in its terminal result (GH #507) |
 | `auth_error_patterns` | `[]` | Regex patterns indicating auth failures |
 | `unavailable_patterns` | `[]` | Regex patterns in the harness's own startup refusal meaning it cannot run here at all: no provider configured, provider not found, backend not reachable (GH #389). A match types the attempt `INSTRUMENT_UNAVAILABLE`: the sheet advances its fallback chain on the first attempt without charging a retry, exactly as a missing binary does, instead of running to its timeout per misconfigured entry. The shipped `goose`, `crush` and `opencode` profiles carry their measured refusals (`No provider configured`, `No providers configured`, `Provider not found` / `ProviderModelNotFoundError`). |
@@ -946,6 +947,7 @@ Only one wire contract exists today: `schema_family: openai`.
 | `endpoint` | No | Path appended to `base_url` (default `/v1/chat/completions`; set `/chat/completions` when `base_url` already ends in `/v1`) |
 | `schema_family` | Yes | `openai` — the request/response contract the executor speaks |
 | `auth_env_var` | No | Name of the environment variable holding the bearer token; omit for unauthenticated local servers |
+| `errors.reset_timezone` | No | Provider clock for unzoned dated resets (IANA name or signed `HH:MM`); default unknown, 60-second recheck. `errors.rate_limit_patterns` also informs V353. |
 | `response_format` | No | Opt-in structured output (`{type: json_object}` or `{type: json_schema, json_schema: {...}}`), forwarded unchanged; per-sheet `instrument_config.response_format` overrides it |
 
 The shipped `ollama` profile is the minimal shape (local, unauthenticated). Its
@@ -1336,3 +1338,49 @@ re-reads on every turn (one 23-turn Claude Code sheet on 2026-11-09 was
 139,198 input and 1,025,216 cache-read tokens). Set `cache_read_tokens_path`
 and `cache_write_tokens_path` so `mzt status` can show the cache share; a
 profile without them reports 0 and the share is unknown, not zero.
+
+
+### Provider reset clock (`reset_timezone`, GH #608)
+
+Instrument profiles declare the clock used by unzoned **dated** reset messages
+such as `Your limit will reset at 2026-12-09 07:34:25`. Set
+`cli.errors.reset_timezone` beside `rate_limit_patterns`, or
+`http.errors.reset_timezone` for an OpenAI-compatible profile:
+
+```yaml
+cli:
+  errors:
+    reset_timezone: "+08:00"  # or Asia/Shanghai
+    rate_limit_patterns:
+      - "Your limit will reset at"
+```
+
+The value is an IANA zone name (`UTC`, `Asia/Shanghai`) or a quoted signed
+`HH:MM` offset (hours 00–23, minutes 00–59). Invalid values fail profile loading.
+An explicit zone in the dated message takes precedence. An unknown explicit
+zone does not borrow the profile's zone. Relative durations and existing
+wall-clock forms keep their existing interpretation and clamps.
+
+Known dated instants use UTC elapsed seconds, with a one-second floor and
+one-day ceiling. An ambiguous IANA local time chooses the earliest valid
+instant; a nonexistent local time triggers a short recheck. For parser API
+users, an aware `now` is preferred; a naive supplied `now` means UTC for dated
+forms. The host's timezone does not define the provider's clock.
+
+Omitted or `null` means **unknown**: an unzoned dated message waits 60 seconds,
+then the existing expiry/dispatch path invokes the route afresh. Another refusal
+schedules another bounded wait. This is the existing retry mechanism, not a
+single-probe ramp or quota backoff policy. `mzt validate` emits WARNING V353 for
+used primary/fallback profiles whose patterns recognise supported unzoned dated
+reset wording but have no zone, including interactive screen patterns. Generic
+rate-limit patterns and explicit-text-zone-only patterns do not warn. This
+heuristic cannot infer every possible regex's intent; unused installed profiles
+are outside this score validation surface.
+
+The shipped `claude-code` and `opencode` profiles declare `"+08:00"` for the
+Z.AI coding-plan dated refusal evidenced in issue #608. This does not infer a
+provider from a model name. Override or clear the setting in a profile serving a
+different clock; other builtins remain unset. Whole-file profile shadowing can
+hide a builtin's zone. `extends` inherits it, and explicit `null` clears it.
+This is a profile setting; score-level `rate_limit:` keys remain separate and
+reserved where documented.
