@@ -1116,7 +1116,7 @@ validations:
     condition: "stage == 1"
     description: "Reconnaissance is substantive (250+ words)"
   - type: command_succeeds
-    command: 'python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/01-reconnaissance.md" --stage 1 --workspace "{workspace}" --project-root {project_root}'
+    command: 'python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/01-reconnaissance.md" --stage 1 --workspace "{workspace}" --project-root {project_root} --source-dir {source_dir} --base-branch {base_branch}'
     condition: "stage == 1"
     timeout_seconds: 120
     description: "The reconnaissance ends with a well-formed Caveats section and ties every limitation sentence to a record"
@@ -1144,7 +1144,7 @@ validations:
     timeout_seconds: 1800
     description: "Recorded source coverage matches the coverage command within 1 point"
   - type: command_succeeds
-    command: 'python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/02-coverage.yaml" --stage 2 --workspace "{workspace}" --project-root {project_root}'
+    command: 'python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/02-coverage.yaml" --stage 2 --workspace "{workspace}" --project-root {project_root} --source-dir {source_dir} --base-branch {base_branch}'
     condition: "stage == 2"
     timeout_seconds: 120
     description: "The coverage record carries a commented Caveats section: every file the command leaves unmeasured for a host reason is a record"
@@ -1176,7 +1176,7 @@ validations:
     timeout_seconds: 1800
     description: "The coverage-met marker is written only when the source really meets the floor"
   - type: command_succeeds
-    command: 'python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/03-characterization-log.md" --stage 3 --workspace "{workspace}" --project-root {project_root}'
+    command: 'python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/03-characterization-log.md" --stage 3 --workspace "{workspace}" --project-root {project_root} --source-dir {source_dir} --base-branch {base_branch}'
     condition: "stage == 3"
     timeout_seconds: 120
     description: "Every pass entry ends with a Caveats section; a module excluded from measurement is an unreachable_module record, never a silent omission"
@@ -1205,7 +1205,7 @@ validations:
   - type: command_succeeds
     command: |
       req=""; [ -z {functional_test_command} ] && req="--require skipped_tier:functional"
-      python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/04-oracle.md" --stage 4 --workspace "{workspace}" --project-root {project_root} $req
+      python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/04-oracle.md" --stage 4 --workspace "{workspace}" --project-root {project_root} --source-dir {source_dir} --base-branch {base_branch} $req
     condition: "stage == 4"
     timeout_seconds: 120
     description: "The oracle inventory declares its caveats as records; a tier with no command configured needs a skipped_tier record"
@@ -1268,7 +1268,7 @@ validations:
     stage: 1
     description: "The pass ran its tests red before writing code and recorded the green run"
   - type: command_succeeds
-    command: 'python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/07-migration-log.md" --stage 8 --workspace "{workspace}" --project-root {project_root}'
+    command: 'python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/07-migration-log.md" --stage 8 --workspace "{workspace}" --project-root {project_root} --source-dir {source_dir} --base-branch {base_branch}'
     condition: "stage == 8"
     timeout_seconds: 120
     description: "Every pass entry ends with a Caveats section; a unit the host cannot turn green is a blocked_unit record"
@@ -1303,7 +1303,7 @@ validations:
     timeout_seconds: 1800
     description: "Differential verdict matches a real source/target comparison of the corpus"
   - type: command_succeeds
-    command: 'python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/08-oracle-{instance}.md" --stage 9 --workspace "{workspace}" --project-root {project_root} --stamp'
+    command: 'python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/08-oracle-{instance}.md" --stage 9 --workspace "{workspace}" --project-root {project_root} --source-dir {source_dir} --base-branch {base_branch} --stamp'
     condition: "stage == 9"
     timeout_seconds: 120
     description: "Each oracle report is stamped with the commit it judged and declares its caveats as records"
@@ -1330,7 +1330,7 @@ validations:
     timeout_seconds: 1800
     description: "GREEN means every tier passed, target coverage meets the floor and the ledger derives no unit RED; RED leaves no marker"
   - type: command_succeeds
-    command: 'python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/09-behaviour-gate.md" --stage 10 --workspace "{workspace}" --project-root {project_root} --stamp'
+    command: 'python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/09-behaviour-gate.md" --stage 10 --workspace "{workspace}" --project-root {project_root} --source-dir {source_dir} --base-branch {base_branch} --stamp'
     condition: "stage == 10"
     timeout_seconds: 120
     description: "The behaviour gate is stamped with the commit it judged; a blocked unit is a record with its share"
@@ -1341,7 +1341,7 @@ validations:
     condition: "stage == 11"
     description: "Baseline names a real commit"
   - type: command_succeeds
-    command: 'python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/10-refine-baseline.md" --stage 11 --workspace "{workspace}" --project-root {project_root}'
+    command: 'python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/10-refine-baseline.md" --stage 11 --workspace "{workspace}" --project-root {project_root} --source-dir {source_dir} --base-branch {base_branch}'
     condition: "stage == 11"
     timeout_seconds: 120
     description: "The baseline ends with a well-formed Caveats section"
@@ -1380,7 +1380,7 @@ validations:
     timeout_seconds: 60
     description: "Every finding names a path:line that exists (or the critic wrote NO FINDINGS)"
   - type: command_succeeds
-    command: 'python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/11-critique-{instance}.md" --stage 12 --workspace "{workspace}" --project-root {project_root} --stamp'
+    command: 'python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/11-critique-{instance}.md" --stage 12 --workspace "{workspace}" --project-root {project_root} --source-dir {source_dir} --base-branch {base_branch} --stamp'
     condition: "stage == 12"
     timeout_seconds: 120
     description: "Each critique is stamped with the commit it judged (HEAD when it was written) and declares its caveats as records"
@@ -1399,7 +1399,7 @@ validations:
     timeout_seconds: 1800
     description: "The rewrite branch is green on unit and integration after refinement"
   - type: command_succeeds
-    command: 'python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/12-refine-log.md" --stage 13 --workspace "{workspace}" --project-root {project_root}'
+    command: 'python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/12-refine-log.md" --stage 13 --workspace "{workspace}" --project-root {project_root} --source-dir {source_dir} --base-branch {base_branch}'
     condition: "stage == 13"
     timeout_seconds: 120
     description: "Every refine pass entry ends with a Caveats section; a flickering input is a flaky_input record"
@@ -1425,7 +1425,7 @@ validations:
     timeout_seconds: 10
     description: "The review states its decision on its own line"
   - type: command_succeeds
-    command: 'python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/13-final-review.md" --stage 16 --workspace "{workspace}" --project-root {project_root} --stamp --quote'
+    command: 'python3 {score_dir}/assets/rewrite_ledger.py check --file "{workspace}/13-final-review.md" --stage 16 --workspace "{workspace}" --project-root {project_root} --source-dir {source_dir} --base-branch {base_branch} --stamp --quote'
     condition: "stage == 16"
     timeout_seconds: 120
     description: "The review is stamped with the commit it judged and quotes the caveat gate's scorecard block byte for byte"

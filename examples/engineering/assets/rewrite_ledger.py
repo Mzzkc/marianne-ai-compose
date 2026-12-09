@@ -675,6 +675,12 @@ def check_report(args, say):
                 if record["stage"] != args.stage:
                     problems.append(f"REFUSED: {where}:{record.get('declared_line')}: stage is {record['stage']}, but this report is stage {args.stage}")
         ctx = read_context(args.workspace, args.project_root or ".", 900) if args.workspace and args.project_root else None
+        if ctx is not None and not ctx["universe"]:
+            # Before the ledger sheet freezes the source, records still bind to
+            # the real universe: derive it from the project the same way the
+            # freeze itself will. Once source-freeze.json exists it stays
+            # authoritative (read_context already loaded it above).
+            ctx["universe"] = universe_lines(Path(args.project_root), resolve_base_commit(Path(args.project_root), args.base_branch), args.source_dir.split())
         if args.stage == 5:
             if not args.workspace or not args.project_root:
                 raise Refused([f"{where}: stage-5 partition needs --workspace and --project-root"])
@@ -1974,6 +1980,29 @@ def c_r2_weighted(base):
     path.write_text(path.read_text().replace("Status: CLEAN\n", ""), encoding="utf-8")
     code, out = call("caveats", *clean.gate_args())
     assert code == 1 and "Status" in joined(out), out
+
+
+@control("R2 a pre-freeze stage check accepts records bound to the real source universe")
+def c_r2_prefreeze_universe(base):
+    # Before the ledger sheet writes source-freeze.json, a check that gets a
+    # project root derives the universe the freeze will freeze, so a record on
+    # a real source file is not refused for an empty universe (P1 finding,
+    # task 24ae483f: the stage-1 validation refused every unreachable_module
+    # record because the freeze arrives only at stage 6).
+    s = scenario(base)
+    assert not (s.ws / FREEZE).exists()
+    records = (
+        "- id: \"CV-001\"\n  kind: \"unreachable_module\"\n  stage: 1\n  subject: \"src/dev.py\"\n  reason: \"host_capability\"\n"
+        "  files: [\"src/dev.py\"]\n  inputs: []\n  interface_elements: 1\n  proof_command: \"test ! -e /dev/nonexistent\"\n"
+        "  note: \"The device this module needs cannot be opened on this host.\"\n"
+    )
+    s.ws_write("01-reconnaissance.md", report("# Recon\n\nThe source is mapped in full.", records))
+    code, out = call("check", "--file", str(s.ws / "01-reconnaissance.md"), "--stage", "1", *s.gate_args())
+    assert code == 0 and out[-1] == "CHECK: PASS", out
+    stray = report("# Recon\n\nThe source is mapped in full.", records.replace("src/dev.py", "src/nope.py"))
+    s.ws_write("01-reconnaissance.md", stray)
+    code, out = call("check", "--file", str(s.ws / "01-reconnaissance.md"), "--stage", "1", *s.gate_args())
+    assert code == 1 and "not in the source universe" in joined(out) and "src/nope.py" in joined(out), out
 
 
 def mode_selftest(args, say):
