@@ -20,15 +20,46 @@ from typing import Any
 _ENTRIES: list[dict[str, str]] = []
 
 
-def _classify_error(report: Any) -> str:
-    """Classify a setup-phase failure by its traceback text."""
-    text = str(getattr(report, "longrepr", "") or "")
-    lowered = text.lower()
-    if "import" in lowered and ("modulenotfounderror" in lowered or "importerror" in lowered):
+def _exception_message(report: Any) -> str:
+    """The exception message only — never the path-bearing traceback body.
+
+    ``longrepr`` text includes the traceback's location line, whose file path
+    can contain words like ``fixtures``; substring-scanning it misclassifies
+    assertion failures whose tests merely live under such a path. The pytest
+    ``reprcrash.message`` (the ``E`` line) carries the exception message
+    without the path, so classification reads only that.
+    """
+    longrepr = getattr(report, "longrepr", None)
+    crash = getattr(longrepr, "reprcrash", None)
+    if crash is not None:
+        return str(getattr(crash, "message", "") or "")
+    text = str(longrepr or "").strip()
+    return text.splitlines()[-1] if text else ""
+
+
+def _classify_setup(message: str) -> str:
+    """Classify a setup-phase failure by its exception message."""
+    lowered = message.lower()
+    if "no module named" in lowered or "importerror" in lowered:
         return "import-error"
-    if "fixture" in lowered and "error" in lowered:
+    if "fixture" in lowered and "not found" in lowered:
         return "fixture-error"
     return "error"
+
+
+def _classify_call(message: str) -> str:
+    """Classify a call-phase failure by its exception message.
+
+    Only a failed assert in the call phase counts as an assertion failure.
+    Anything else that raises inside the test body (an import, a missing
+    fixture, a plain exception) must NOT pose as one.
+    """
+    lowered = message.lower()
+    if "no module named" in lowered or "importerror" in lowered:
+        return "import-error"
+    if "fixture" in lowered and "not found" in lowered:
+        return "fixture-error"
+    return "assertion"
 
 
 def pytest_runtest_logreport(report: Any) -> None:
@@ -38,7 +69,7 @@ def pytest_runtest_logreport(report: Any) -> None:
                 {
                     "nodeid": report.nodeid,
                     "outcome": "failed",
-                    "kind": _classify_error(report),
+                    "kind": _classify_setup(_exception_message(report)),
                     "longrepr": str(report.longrepr or "")[:2000],
                 }
             )
@@ -49,22 +80,12 @@ def pytest_runtest_logreport(report: Any) -> None:
                 {"nodeid": report.nodeid, "outcome": "passed", "kind": "passed", "longrepr": ""}
             )
             return
-        # Only a failed assert in the call phase counts as an assertion
-        # failure. Anything else that raises inside the test body (an import,
-        # a missing fixture path, a plain exception) must NOT pose as one.
         text = str(getattr(report, "longrepr", "") or "")
-        lowered = text.lower()
-        if "modulenotfounderror" in lowered or "importerror" in lowered:
-            kind = "import-error"
-        elif "fixture" in lowered and "error" in lowered:
-            kind = "fixture-error"
-        else:
-            kind = "assertion"
         _ENTRIES.append(
             {
                 "nodeid": report.nodeid,
                 "outcome": "failed",
-                "kind": kind,
+                "kind": _classify_call(_exception_message(report)),
                 "longrepr": text[:2000],
             }
         )
