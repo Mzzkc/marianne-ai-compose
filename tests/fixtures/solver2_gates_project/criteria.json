@@ -1,0 +1,4 @@
+{
+  "criteria-returns-sum": ["tests/test_add.py::test_add_ints"],
+  "criteria-golden-format": ["tests/test_add.py::test_add_documented_golden"]
+}

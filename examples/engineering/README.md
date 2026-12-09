@@ -175,6 +175,28 @@ The score is language-agnostic — it generates test/typecheck/lint runner scrip
 
 **Output:** A validated, runnable Marianne score with one sheet per implementation task, acceptance criteria as validations, and dependencies declared. Review the generated score, customize if needed, then run it: `mzt run <generated-score>.yaml`
 
+## Standalone Assets
+
+### assets/solver2_gates.py — deterministic RED / FREEZE / GREEN / REVERT gates (GH #612)
+
+Issue-solver v2 step 1: a fix loop is only test-driven by proof if a machine, not a model, proves each test failed before its fix, that the inputs the assertions read never moved during the loop, and that removing the fix makes the new tests fail again. This asset is one command with five subcommands — `red`, `freeze`, `check`, `green`, `revert` — no model, usable from a `cli` sheet exactly like `differential_compare.py`. Nothing in it is wired into `issue-solver.yaml` yet.
+
+- **`red --tests FILE --criteria FILE --profile FILE --state DIR`** runs every new test id against the untouched source and records PASSED / FAILED-AS-ASSERTED / FAILED-OTHER (collection, import, fixture error, timeout) per test. It refuses the gate when any new test passes, when any fails for a reason other than its own assertion, or when an acceptance criterion in the criteria file (a JSON object mapping criterion id → list of test ids) has no failing test mapped to it. It also records a baseline: every other test id the profile's lister yields, with its pre-fix status, so `green` can prove no previously-green test turned red.
+- **`freeze --state DIR`** discovers — never hand-lists — every input the new tests read outside the system under test: the test files, their ancestor `conftest.py` chain, every project module the tests import (transitively, by AST), and static fixture/golden documents the tests or their conftests name by path. Each is sha256-pinned into `state/pins.json`; the source roots' tracked diff plus HEAD sha are saved as the revert base. **`check --state DIR`** re-derives and re-hashes the same set and refuses on any pinned input modified, removed, or joined by a new readable file — a pin set over test modules alone is a gate a builder walks around (GH #518).
+- **`green --state DIR`** requires every recorded-red test to pass AND every baseline-green test to stay green. **`revert --state DIR`** copies the project to a scratch tree (under `$MARIANNE_SCRATCH`), reverse-applies the current fix diff, re-applies the frozen base patch, and re-runs the new tests: each must fail again. A test that still passes with the fix removed is reported `SURVIVED` and fails the gate — the fix was not what made it pass.
+
+Verdicts cite the command that produced them, and exit codes carry the contract: 0 holds, 1 refused, 2 a named input is missing/empty/malformed ("did not run" never passes). Timeouts are enforced by the tool and classified FAILED-OTHER.
+
+**The three hooks a non-pytest project must supply** (a JSON profile file):
+
+1. **`list_tests`** — a shell command run from the project root that prints one test id per line (ids must contain a path-like separator; the tool matches its own test list against it).
+2. **`run_test`** — a shell command that runs exactly one test id (`{test_id}` substitutes; `{test_cwd}` the project root) and writes a JSON report of entries `{"nodeid", "outcome", "kind"}` to the path in the environment variable `SOLVER2_REPORT` the tool sets. The shipped pytest profile uses the bundled `solver2_report_plugin.py` for this (loaded via `{plugin}` and `plugin_relpath`, so no conftest change in the target project).
+3. **`classify`** — a Python expression over one report entry (fields `outcome`, `kind`, `nodeid`) returning `PASSED`, `FAILED-AS-ASSERTED` or `FAILED-OTHER`. Assertion-ness must come from the runner's own report, never output heuristics — an import error must not be able to pose as an assertion failure.
+
+A profile also names `source_roots`: the trees a fix may touch (the system under test). Everything else the tests read is pinned. **Honest boundary:** dynamic imports (`importlib`, `__import__`, string-built module names) are outside AST discovery; if a project needs them pinned, its profile's hooks must surface them — the tool documents this rather than silently trusting discovery.
+
+Self-test: `tests/test_solver2_gates_612.py` runs the gates as a subprocess against a seeded fixture project (`tests/fixtures/solver2_gates_project/`) with a real bug and a fix patch; every ACCEPT control has both surfaces — it passes with its guard and fails under a named mutation (a test edited to pass pre-fix, an import error at run time, an unmapped criterion, a golden file edited after freeze, an imported helper edited after freeze, no fix applied, a test that survives revert).
+
 ## Patterns Demonstrated
 
 These scores demonstrate core Rosetta patterns for production AI orchestration:

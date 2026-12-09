@@ -121,3 +121,5 @@ flowspec*
 .DS_Store
 Thumbs.db
 .aider*
+
+tests/fixtures/solver2_gates_project/state/

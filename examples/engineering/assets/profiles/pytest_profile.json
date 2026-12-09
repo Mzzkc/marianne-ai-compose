@@ -1,0 +1,9 @@
+{
+  "list_tests": "PYTHONDONTWRITEBYTECODE=1 python3 -m pytest --collect-only -q -p no:cacheprovider 2>/dev/null | grep '::'",
+  "run_test": "PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -p {plugin} {test_id} -q --no-header -p no:cacheprovider || true",
+  "classify": "'PASSED' if outcome == 'passed' else ('FAILED-AS-ASSERTED' if kind == 'assertion' else 'FAILED-OTHER')",
+  "source_roots": [
+    "calc/"
+  ],
+  "plugin_relpath": "../solver2_report_plugin.py"
+}
