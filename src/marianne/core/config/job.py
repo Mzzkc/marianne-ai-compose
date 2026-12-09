@@ -710,6 +710,25 @@ class SheetConfig(BaseModel):
         ),
     )
 
+    distinct_models: list[list[int]] = Field(
+        default_factory=list,
+        description=(
+            "Independence, declared (#607). A list of groups; each group is a list of "
+            "stage numbers (like skip_when keys) whose sheets must run on DISTINCT "
+            "effective models, the model a sheet's entry names or, when it names none, "
+            "its profile. A stage that fans out stands for all of its voices. Dispatch "
+            "never seats two sheets of a group on one model: it moves a sheet to a free "
+            "entry of its own chain or waits (`mzt status` shows the wait as "
+            "model_independence). Use it for a maker and its judge, or for every voice "
+            "of a fan-out that must be independent. Chain order, `spread` and `balance` "
+            "only spread load; they never guarantee independence. Without this key "
+            "capacity fallback may put sheets on one model. `mzt validate` refuses a "
+            "group no assignment of the sheets' chains can satisfy (V352). "
+            "Example: [[2, 3]] (sheets 2 and 3 on distinct models), [[3]] (every voice "
+            "of fanned-out stage 3)."
+        ),
+    )
+
     # Conditional execution (#119, formerly skip_when_command / GH#71).
     # The old expression-based skip_when (GH#13) was never evaluated at
     # runtime — command predicates replaced it under the shorter name.
@@ -937,6 +956,22 @@ class SheetConfig(BaseModel):
                 )
         return v
 
+    @field_validator("distinct_models")
+    @classmethod
+    def validate_distinct_models(cls, v: list[list[int]]) -> list[list[int]]:
+        """Each group names positive stage numbers, each at most once."""
+        for group in v:
+            if not group:
+                raise ValueError("distinct_models: a group must name at least one stage")
+            for stage in group:
+                if stage < 1:
+                    raise ValueError(
+                        f"distinct_models: stage numbers are positive integers, got {stage}"
+                    )
+            if len(set(group)) != len(group):
+                raise ValueError(f"distinct_models: group {group} names a stage twice")
+        return v
+
     @field_validator("per_sheet_fallbacks")
     @classmethod
     def validate_per_sheet_fallbacks(
@@ -1097,6 +1132,13 @@ class SheetConfig(BaseModel):
                 for sheet_num in expansion.stage_sheets.get(stage, [stage]):
                     expanded_skip_when[sheet_num] = cmd
             self.skip_when = expanded_skip_when
+
+        # Expand distinct_models the same way: a stage stands for all of its voices.
+        if self.distinct_models:
+            self.distinct_models = [
+                [num for stage in group for num in expansion.stage_sheets.get(stage, [stage])]
+                for group in self.distinct_models
+            ]
 
         # Expand stdout_to the same way; a fanned-out stage's voices would
         # otherwise overwrite one file, so each voice gets its own suffix.

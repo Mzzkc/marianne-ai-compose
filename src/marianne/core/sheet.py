@@ -134,6 +134,12 @@ class Sheet(BaseModel):
         "(e.g. {'model': ...}); empty dict for a bare-profile fallback (#342).",
     )
     instrument_resolution: InstrumentResolution | None = None
+    distinct_model_group: int | None = Field(
+        default=None,
+        description="Index of the `sheet.distinct_models` group this sheet belongs "
+        "to, or None. Sheets sharing a group are never seated on one effective "
+        "model (#607).",
+    )
     balance_chain: bool = Field(
         default=False,
         description="The sheet's alias carries the `balance` select modifier: "
@@ -349,6 +355,22 @@ def order_alias_entries(
             entries = entries[k:] + entries[:k]
         # "balance" is a dispatch-time choice; the order is left as built.
     return entries
+
+
+def effective_model_key(instrument: str, model: str | None) -> str:
+    """What "the same model" means for independence: the model, else the profile.
+
+    One definition for dispatch and for ``mzt validate`` (V352).
+    """
+    return model if model else instrument
+
+
+def _distinct_group_of(config: JobConfig, sheet_num: int) -> int | None:
+    """Index of the first ``sheet.distinct_models`` group naming this sheet."""
+    for index, group in enumerate(config.sheet.distinct_models):
+        if sheet_num in group:
+            return index
+    return None
 
 
 def build_sheets(config: JobConfig, *, classes: ClassSnapshot | None = None) -> list[Sheet]:
@@ -649,6 +671,7 @@ def build_sheets(config: JobConfig, *, classes: ClassSnapshot | None = None) -> 
                 instrument_fallback_configs=fallback_configs,
                 instrument_resolution=resolution,
                 balance_chain=balance_chain,
+                distinct_model_group=_distinct_group_of(config, sheet_num),
                 prompt_template=prompt_template,
                 template_file=template_file,
                 variables=variables,

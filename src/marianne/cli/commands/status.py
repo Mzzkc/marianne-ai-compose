@@ -164,6 +164,11 @@ def format_dispatch_wait(sheet: SheetState) -> str | None:
     if reason == "circuit_breaker":
         instrument = details.get("instrument") or sheet.instrument_name or "instrument"
         return f"waiting for circuit breaker: {instrument}"
+    if reason == "model_independence":
+        model_key = details.get("model_key") or "model"
+        peer = details.get("peer_sheet")
+        holder = f" by sheet {peer}" if peer is not None else ""
+        return f"waiting for a distinct model: {model_key} is held{holder}"
     if reason == "stagger":
         instrument = details.get("instrument") or sheet.instrument_name or "instrument"
         remaining = details.get("remaining_ms")

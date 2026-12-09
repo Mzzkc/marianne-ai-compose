@@ -6,7 +6,9 @@ import time
 from pathlib import Path
 from typing import Any
 
+import hypothesis.strategies as st
 import pytest
+from hypothesis import HealthCheck, given, settings
 
 from marianne.core.checkpoint import CheckpointState, JobStatus, SheetState, SheetStatus
 from marianne.core.config.job import JobConfig
@@ -743,3 +745,110 @@ async def test_look_ahead_changes_nothing_at_the_global_ceiling() -> None:
 
 async def _accept_all(job_id: str, num: int, state: SheetExecutionState) -> bool:
     return True
+
+
+# ── Property: the authored chain is one persisted fact (AuthoredEntry) ─────────
+#
+# The quality gate asks for a @given test per Pydantic model. For AuthoredEntry
+# the property worth generating is the one the F1 fix rests on: whatever an
+# entry's config holds, it survives the checkpoint's JSON round trip, and every
+# production rewind returns the sheet to exactly the authored chain.
+
+
+def _json_value() -> st.SearchStrategy[Any]:
+    return st.recursive(
+        st.none()
+        | st.booleans()
+        | st.integers(min_value=-(10**9), max_value=10**9)
+        | st.text(max_size=12),
+        lambda children: st.lists(children, max_size=3)
+        | st.dictionaries(st.text(max_size=6), children, max_size=3),
+        max_leaves=6,
+    )
+
+
+def _entry_config() -> st.SearchStrategy[dict[str, Any]]:
+    return st.dictionaries(
+        st.sampled_from(["model", "effort", "tools", "temperature", "notes", "k"]),
+        _json_value(),
+        min_size=1,
+        max_size=4,
+    )
+
+
+def _authored(
+    configs: tuple[dict[str, Any], dict[str, Any], dict[str, Any]],
+) -> SheetExecutionState:
+    head, second, third = configs
+    # The product reads an entry's model as str(raw) or None; use its own rule.
+    from marianne.daemon.baton.dispatch import _entry_model
+
+    models = [_entry_model(c) for c in configs]
+    state = SheetExecutionState(
+        sheet_num=1,
+        instrument_name="primary",
+        model=models[0],
+        instrument_model=models[0],
+        primary_config=dict(head),
+        fallback_chain=["first", "last"],
+        fallback_configs=[dict(second), dict(third)],
+    )
+    state.remember_primary_identity()
+    return state
+
+
+def _as_entries(state: SheetExecutionState) -> list[tuple[str, str | None, dict[str, Any]]]:
+    """The live layout as the chain the adapter reads: position 0, then the tail.
+
+    The model of each entry is read with the product's own rule (``_entry_model``),
+    so this helper never invents a second definition of "the model".
+    """
+    from marianne.daemon.baton.dispatch import _entry_model
+
+    return [
+        (state.instrument_name or "", state.model, dict(state.primary_config or {})),
+        *(
+            (name, _entry_model(cfg), dict(cfg))
+            for name, cfg in zip(state.fallback_chain, state.fallback_configs, strict=False)
+        ),
+    ]
+
+
+@given(head=_entry_config(), second=_entry_config(), third=_entry_config())
+@settings(max_examples=60, suppress_health_check=[HealthCheck.too_slow], deadline=None)
+async def test_authored_entry_round_trips_and_every_rewind_restores_the_chain(
+    head: dict[str, Any],
+    second: dict[str, Any],
+    third: dict[str, Any],
+) -> None:
+    from marianne.core.checkpoint import AuthoredEntry
+
+    configs = (head, second, third)
+    state = _authored(configs)
+    expected = _as_entries(state)
+    for name, model, cfg in expected:
+        entry = AuthoredEntry(name=name, model=model, config=dict(cfg))
+        restored = AuthoredEntry.model_validate_json(entry.model_dump_json())
+        assert (restored.name, restored.model, restored.config) == (name, model, cfg)
+
+    # Disturb the live layout the way a capacity move does: promote the LAST
+    # authored entry. Without this, "restored" would be trivially true.
+    from marianne.daemon.baton.dispatch import _configured_chain, _reorder_chain
+
+    _reorder_chain(state, _configured_chain(state), len(expected) - 1, reason="capacity")
+    assert _as_entries(state)[0] == expected[-1], "the last entry was promoted"
+    assert _as_entries(state) != expected
+
+    state.reset_for_flow("property", None)
+    assert _as_entries(state) == expected, "a flow reopen restores the authored chain whole"
+    assert state.current_instrument_index == 0
+
+    # And through the failure walk, then the retry reset.
+    # Promote entry 1, then walk one step: the layout is now well off the authored one.
+    _reorder_chain(state, _configured_chain(state), 1, reason="capacity")
+    state.advance_fallback("rate_limit")
+    assert state.current_instrument_index == 1
+    assert _as_entries(state) != expected
+    state.reset_for_retry()
+    assert _as_entries(state) == expected, "a retry reset restores the authored chain whole"
+    assert state.current_instrument_index == 0

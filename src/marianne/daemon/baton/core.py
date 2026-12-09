@@ -1097,7 +1097,9 @@ class BatonCore:
         if sheet.has_fallback_available:
             from_instrument = sheet.instrument_name or ""
             reason = self._derive_fallback_reason(sheet)
-            to_instrument = sheet.advance_fallback(reason)
+            to_instrument = sheet.advance_fallback(
+                reason, **self._independence_skip_kw(job_id, sheet)
+            )
             if to_instrument is not None:
                 self._ensure_instrument_registered(to_instrument)
                 sheet.status = BatonSheetStatus.PENDING
@@ -1317,6 +1319,32 @@ class BatonCore:
             return "unavailable"
         return "execution_failed"
 
+    def _independence_skip_kw(self, job_id: str, sheet: SheetExecutionState) -> dict[str, Any]:
+        """``{'skip': predicate}`` for a declared-independent sheet, else ``{}``.
+
+        Declared independence (#607) on the failure walk: a sheet in a
+        ``sheet.distinct_models`` group steps past chain entries whose model a
+        peer of the group runs on now, or last succeeded on in this epoch. The
+        same ``independence_taken`` decides it here and at dispatch, so "taken"
+        has one meaning. The occupancy is state-based here: this runs between
+        events, when no dispatch pass is in flight.
+
+        A sheet that declares nothing gets ``{}``, so its advance is exactly the
+        call it always was.
+        """
+        group = getattr(sheet, "distinct_model_group", None)
+        if group is None:
+            return {}
+        from marianne.core.sheet import effective_model_key
+        from marianne.daemon.baton.dispatch import independence_taken
+
+        taken = independence_taken(self, (job_id, sheet.sheet_num), group, {})
+
+        def skip(instrument: str, model: str | None) -> bool:
+            return effective_model_key(instrument, model) in taken
+
+        return {"skip": skip}
+
     def _advance_rate_limited_sheet(
         self,
         sheet: SheetExecutionState,
@@ -1334,7 +1362,9 @@ class BatonCore:
         advanced: str | None = None
         while (sheet.instrument_name or "") in limited and sheet.has_fallback_available:
             from_instrument = sheet.instrument_name or ""
-            to_instrument = sheet.advance_fallback("rate_limit")
+            to_instrument = sheet.advance_fallback(
+                "rate_limit", **self._independence_skip_kw(job_id, sheet)
+            )
             if to_instrument is None:
                 break
             self._ensure_instrument_registered(to_instrument)
@@ -1378,7 +1408,9 @@ class BatonCore:
             # Instrument not registered at all — try fallback
             if sheet.has_fallback_available:
                 from_instrument = sheet.instrument_name or ""
-                to_instrument = sheet.advance_fallback("unavailable")
+                to_instrument = sheet.advance_fallback(
+                    "unavailable", **self._independence_skip_kw(job_id, sheet)
+                )
                 if to_instrument is not None:
                     self._ensure_instrument_registered(to_instrument)
                     sheet.status = BatonSheetStatus.PENDING
@@ -1411,7 +1443,9 @@ class BatonCore:
         # Instrument is unavailable — try fallback
         if sheet.has_fallback_available:
             from_instrument = sheet.instrument_name or ""
-            to_instrument = sheet.advance_fallback("unavailable")
+            to_instrument = sheet.advance_fallback(
+                "unavailable", **self._independence_skip_kw(job_id, sheet)
+            )
             if to_instrument is not None:
                 self._ensure_instrument_registered(to_instrument)
                 sheet.status = BatonSheetStatus.PENDING
@@ -2308,7 +2342,9 @@ class BatonCore:
             # in the chain may deliver; with none left the sheet fails now.
             if sheet.has_fallback_available:
                 from_instrument = sheet.instrument_name or ""
-                to_instrument = sheet.advance_fallback("unavailable")
+                to_instrument = sheet.advance_fallback(
+                    "unavailable", **self._independence_skip_kw(event.job_id, sheet)
+                )
                 if to_instrument is not None:
                     self._ensure_instrument_registered(to_instrument)
                     sheet.normal_attempts = max(0, sheet.normal_attempts - 1)
@@ -2348,7 +2384,9 @@ class BatonCore:
                 # path so the failure is still recorded and bounded.
                 if sheet.has_fallback_available:
                     from_instrument = sheet.instrument_name or ""
-                    to_instrument = sheet.advance_fallback("unavailable")
+                    to_instrument = sheet.advance_fallback(
+                        "unavailable", **self._independence_skip_kw(event.job_id, sheet)
+                    )
                     if to_instrument is not None:
                         self._ensure_instrument_registered(to_instrument)
                         sheet.normal_attempts = max(0, sheet.normal_attempts - 1)
@@ -2382,7 +2420,9 @@ class BatonCore:
                 # so the next instrument in the chain may succeed.
                 if sheet.has_fallback_available:
                     from_instrument = sheet.instrument_name or ""
-                    to_instrument = sheet.advance_fallback("auth_failure")
+                    to_instrument = sheet.advance_fallback(
+                        "auth_failure", **self._independence_skip_kw(event.job_id, sheet)
+                    )
                     if to_instrument is not None:
                         self._ensure_instrument_registered(to_instrument)
                         sheet.status = BatonSheetStatus.PENDING
@@ -2565,6 +2605,7 @@ class BatonCore:
                     if sheet.has_fallback_available:
                         fallback_name = sheet.advance_fallback(
                             reason="rate_limit",
+                            **self._independence_skip_kw(job.job_id, sheet),
                         )
                         if fallback_name is not None:
                             self._ensure_instrument_registered(fallback_name)

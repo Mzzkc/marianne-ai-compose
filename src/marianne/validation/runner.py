@@ -24,6 +24,7 @@ from marianne.validation.checks import (
     CliSchemaShapeCheck,
     CodeExecutionSandboxCheck,
     DeprecatedSpellingCheck,
+    DistinctModelsCheck,
     EmptyPatternCheck,
     EnabledSettingsWarningCheck,
     FanOutAssignmentCoverageCheck,
@@ -264,6 +265,7 @@ def create_default_checks() -> list[ValidationCheck]:
         NoUsableInstrumentCheck(),
         ServedContextCheck(),
         InteractiveSupportCheck(),
+        DistinctModelsCheck(),
         # Capability-class checks (V-CLS frame; class state via the one loader)
         ClassNameResolutionCheck(),
         ClassChainAvailabilityCheck(),

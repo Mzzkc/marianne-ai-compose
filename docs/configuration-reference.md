@@ -293,7 +293,7 @@ nothing else is running.
 | `profile` | `str` | required unless `chain` | min_length=1 | Name of the registered instrument profile (e.g., `gemini-cli`, `claude-code`). Must match a profile loaded by `mzt instruments list`. With `chain`, derived from the first entry. |
 | `config` | `dict` | `{}` | | Configuration overrides merged with the profile's defaults. Flat key-value pairs. With `chain`, applied to every entry beneath that entry's own `config`. |
 | `chain` | `list` | | min 1 entry | Ordered entries the alias can bind: `{profile, config}` objects or bare profile names. Two entries with the same profile and model are refused. Mutually exclusive with `profile`. |
-| `select` | `list` | `[]` | needs `chain` of ≥2 | Modifiers, applied in the order written. `cycle`: each use of the alias, in sheet order, starts one entry further along (wrapping). `spread`: like `cycle`, restarting at each movement, so a fan-out's voices get distinct entries. `cheapest`: order entries by the profile's `cost_per_1k_input` for the entry's model, ascending. `widest`: order by `context_window`, descending. `balance`: at dispatch the conductor starts the sheet on the chain entry with the lowest live occupancy (running sheets over that route's cap; rate-limited and circuit-open entries excluded; ties keep order) and records the choice in the sheet's fallback history as `balance`. The whole entry moves: the chosen entry's `config` (its model, timeout, response_format, ...) is what the sheet runs with, and the displaced primary keeps its own config as a fallback. `cycle`+`spread` and `cheapest`+`widest` are refused; a modifier with nothing to choose between warns V330. |
+| `select` | `list` | `[]` | needs `chain` of ≥2 | Modifiers, applied in the order written. `cycle`: each use of the alias, in sheet order, starts one entry further along (wrapping). `spread`: like `cycle`, restarting at each movement, so a fan-out's voices get distinct entries. That is the authored cast, not a guarantee: capacity fallback and `balance` can later seat two voices on one model. Require it with `sheet.distinct_models`. `cheapest`: order entries by the profile's `cost_per_1k_input` for the entry's model, ascending. `widest`: order by `context_window`, descending. `balance`: at dispatch the conductor starts the sheet on the chain entry with the lowest live occupancy (running sheets over that route's cap; rate-limited and circuit-open entries excluded; ties keep order) and records the choice in the sheet's fallback history as `balance`. The whole entry moves: the chosen entry's `config` (its model, timeout, response_format, ...) is what the sheet runs with, and the displaced primary keeps its own config as a fallback. `cycle`+`spread` and `cheapest`+`widest` are refused; a modifier with nothing to choose between warns V330. |
 
 ---
 
@@ -303,22 +303,70 @@ When a primary instrument is unavailable or rate-limited to exhaustion, Marianne
 automatically try fallback instruments in order. Fallbacks are specified as a list
 of instrument names (profile names or score-local aliases).
 
-
-When a ready sheet's primary model is at its concurrency limit, a sheet that
-has not attempted and is still on its primary starts on the first authored
-fallback that is registered, not rate-limited, not circuit-open, and under its
-own model limit (or instrument limit when no model limit is set). The fallback
-history records `capacity`. The chosen entry keeps its complete config, including
-model, effort and tools; the displaced primary remains in the fallback chain
-with its own config for later advances. Counts update as each sheet is assigned,
-so two ready sheets cannot take the same last slot in one dispatch pass.
+When a ready sheet's primary model is at its concurrency limit, a sheet that has
+not attempted in its current dispatch epoch and is still on its primary starts
+on the first authored fallback that is eligible: its profile is loaded, it is
+neither rate-limited nor circuit-open, it is under its own model limit (or
+instrument limit when no model limit is set), and no other ready sheet is
+waiting for that route as its OWN primary. The fallback history records
+`capacity`. The chosen entry keeps its complete config, including model, effort
+and tools. Counts update as each sheet is assigned, so two ready sheets cannot
+take the same last slot in one dispatch pass.
 
 This applies without the opt-in `balance` modifier, which instead chooses the
-least-loaded entry. A sheet with attempt history, a sheet already at a fallback
-index, or one with an explicitly empty chain (`per_sheet_fallbacks: {2: []}`)
-keeps its route. If no eligible fallback has capacity, it waits. `mzt status`
-shows the blocked model and its running count/limit, also available in
+least-loaded entry and records `balance`. A sheet already at a fallback index
+keeps its route. If no eligible fallback has capacity, the sheet waits. `mzt
+status` shows the blocked model and its running count/limit, also available in
 `status --json` as `dispatch_wait` and `dispatch_blocked_details`.
+
+**Borrowing is bounded.** A fallback route is another sheet's primary more often
+than it is free capacity. A sheet may take a route that is not its primary only
+while no other ready sheet has that route as its authored primary, so a
+ten-sheet fan-out cannot take every route's free slots ahead of a later job
+whose primary those routes are. Same-job sheets count too.
+
+**The authored chain is one fact.** A capacity move or `balance` reorders the
+live chain, and every rewind (a flow reopen, a retry reset) restores the chain
+exactly as the score wrote it: the authored primary's route, model, config and
+the order of its fallbacks together. A reopened loop member therefore runs the
+primary with the primary's own effort and tools, never the promoted entry's, and
+is fresh again in the new epoch, so a healthy fallback is reachable on its next
+seating.
+
+**An explicit empty fallback policy is absolute.** `per_sheet_fallbacks: {2: []}`
+and `movements.2.instrument_fallbacks: []` pin the sheet: an alias's own later
+chain entries and a class's later entries are NOT added back, so no admission
+rule (capacity, `balance`, declared independence) can move it. The sheet waits
+for its primary. A score-level `instrument_fallbacks: []` is the default spelled
+out; it does not remove an alias's own tail.
+
+### Declared model independence
+
+Chain order, `spread` and `balance` spread load; none of them guarantees that
+two sheets run on different models. Under capacity fallback two sheets whose
+chains name the same models can be seated on one. When sheets must be
+independent (a maker and its judge, or every voice of a fan-out), declare it:
+
+```yaml
+sheet:
+  distinct_models:
+    - [2, 3]   # sheets 2 and 3 never share a model
+    - [5]      # every voice of fanned-out stage 5
+```
+
+Each group is a list of stage numbers, keyed like `skip_when`: a stage that fans
+out stands for all of its voices. Dispatch never seats two sheets of a group on
+one effective model (the model a chain entry names, or its profile when it
+names none). A sheet whose model a group peer holds moves to a free entry of its
+own chain (fallback history reason `independence`) or waits, which `mzt status`
+shows as `waiting for a distinct model: <model> is held by sheet <n>`. The wait
+ends when the peer finishes; a peer that has succeeded keeps its model for the
+rest of the epoch, so a judge still differs from the work it judges. Without
+the key nothing changes.
+
+`mzt validate` refuses (V352) a stage the score does not have, a group of fewer
+than two sheets, a sheet in two groups, and a group no assignment of the sheets'
+chains can satisfy.
 
 Fallback chains can be set at three levels — per-sheet overrides replace (not merge
 with) inherited chains:
@@ -507,7 +555,7 @@ movements:
 | `instrument_config` | `InstrumentSettings` | `{}` | | Typed instrument overrides for this movement; unknown keys warn as V010/V011. |
 | `voices` | `int \| None` | `None` | `>= 1` | Number of parallel voices in this movement. Shorthand for `fan_out: {N: voices}`. |
 | `produces` | `list[str]` | `[]` | | Files this movement writes. Workspace-relative paths support `{workspace}` and `{sheet_num}`; each fan-out voice declares its own expanded outputs. Used for cadenza ordering and foreign-artifact checks; keep validations to check successful output. |
-| `instrument_fallbacks` | `list[str]` | `[]` | | Default fallback chain for sheets in this movement. Overrides score-level `instrument_fallbacks`. |
+| `instrument_fallbacks` | `list[str]` | `[]` | | Default fallback chain for sheets in this movement. Overrides score-level `instrument_fallbacks`. An explicit empty list `[]` pins the sheet to its primary: the alias's own later chain entries are not added back. |
 | `cadenzas` | `list[MovementCadenzaItem]` | `[]` | | Context injections for every voice of this movement (GH #571). Each item is a prelude-shaped InjectionItem; the optional `voice` field narrows one item to a single fan-out voice, and paths may template on `{{ voice }}`. Read before the `sheet.cadenzas` items of each voice. |
 
 **Instrument resolution precedence** (highest to lowest):
@@ -620,9 +668,10 @@ Defines how the work is divided into sheets (execution units).
 | `spec_tags` | `dict[int, list[str]]` | `{}` | | Per-sheet spec fragment tag filters. Map of `sheet_num -> list of tags`. Only fragments matching at least one tag are injected for that sheet. Sheets without entries receive all fragments. |
 | `descriptions` | `dict[int, str]` | `{}` | | Human-readable labels for sheets (`sheet.descriptions`), map of `sheet_num -> description`; shown in `mzt status`. |
 | `per_sheet_instruments` | `dict[int, str]` | `{}` | Positive int keys | Per-sheet instrument overrides. Map of `sheet_num -> instrument_name`. Highest precedence in the instrument resolution chain. Example: `{3: 'gemini-cli', 5: 'codex-cli'}`. |
+| `distinct_models` | `list[list[int]]` | `[]` | | Independence, declared (GH #607). A list of groups; each group is a list of stage numbers whose sheets must run on DISTINCT effective models (the model a chain entry names, or its profile when it names none). A stage that fans out stands for all of its voices. Dispatch never seats two sheets of a group on one model: the sheet moves to a free entry of its own chain or waits (`mzt status`: `waiting for a distinct model`). Chain order, `spread` and `balance` never guarantee this. `mzt validate` refuses a declaration no assignment can satisfy (V352). Example: `[[2, 3]]`. See [Declared model independence](#declared-model-independence). |
 | `per_sheet_instrument_config` | `dict[int, InstrumentSettings]` | `{}` | | Per-sheet typed instrument overrides; unknown keys warn as V010/V011. Example: `{3: {model: 'gemini-2.5-flash'}}`. |
 | `instrument_map` | `dict[str, list[int]]` | `{}` | No duplicate sheets | Batch instrument assignment. Map of `instrument_name -> list of sheet numbers`. Overrides score-level instrument for listed sheets. Overridden by `per_sheet_instruments`. A sheet cannot appear in multiple instrument lists. |
-| `per_sheet_fallbacks` | `dict[int, list[str]]` | `{}` | Positive int keys | Per-sheet instrument fallback overrides. Map of `sheet_num -> list of fallback instrument names`. Replaces (does not merge with) inherited fallback chains. See [Instrument Fallbacks](#instrument-fallbacks). |
+| `per_sheet_fallbacks` | `dict[int, list[str]]` | `{}` | Positive int keys | Per-sheet instrument fallback overrides. Map of `sheet_num -> list of fallback instrument names`. Replaces (does not merge with) inherited fallback chains. An explicit empty list (`3: []`) pins the sheet to its primary: the alias's own later chain entries are not added back. See [Instrument Fallbacks](#instrument-fallbacks). |
 
 ```yaml
 sheet:

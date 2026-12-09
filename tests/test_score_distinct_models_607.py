@@ -29,6 +29,7 @@ from tests._issue_607_review_harness import (
     config,
     dispatch,
     route,
+    state,
 )
 
 OPPOSED = {
@@ -102,6 +103,47 @@ async def test_declared_pair_waits_then_moves_and_never_shares_a_model(tmp_path:
     assert sheets[2].dispatch_blocked_reason is None
 
 
+async def test_a_failed_peer_stops_holding_its_model(tmp_path: Path) -> None:
+    """Only a peer's SUCCESS holds its model; a failure releases it.
+
+    The judge is ready and waiting because the maker, having succeeded on b,
+    holds b for the rest of the epoch and p:a is occupied. That is a wait on
+    capacity, not on the maker: when p:a frees the judge moves there, through
+    the baton's own pass, with no hand-written state.
+    """
+    b, sheets = _pair(tmp_path, declared=True)
+    c = config(model_concurrency={"p:a": 1, "q:b": 2})
+    await dispatch(b, c)  # maker -> q:b
+    await _maker_succeeds(b)
+    _, judge = await dispatch(b, c)
+    assert judge == [] and sheets[2].dispatch_blocked_reason == "model_independence"
+    assert sheets[2].dispatch_blocked_details["peer_sheet"] == 1
+
+    occupied = c.active_executions
+    assert occupied is not None
+    occupied.clear()  # p:a frees: this is a capacity event, not a state edit
+    _, judge = await dispatch(b, c)
+    assert [call[2:4] for call in judge] == [("p", "a")]
+    assert sheets[1].model == "b" and sheets[2].model == "a"
+    assert sheets[2].dispatch_blocked_reason is None
+
+
+async def test_a_dependency_is_not_an_independence_wait(tmp_path: Path) -> None:
+    """A judge whose maker is still running is not ready; it has no wait reason yet.
+
+    Guard against reporting ``model_independence`` for a sheet the dispatcher
+    never considered: the independence check only runs for a ready sheet.
+    """
+    b, sheets = _pair(tmp_path, declared=True)
+    c = config(model_concurrency={"p:a": 1, "q:b": 2})
+    _, maker = await dispatch(b, c)
+    assert [call[2:4] for call in maker] == [("q", "b")]
+    _, second = await dispatch(b, c)
+    assert second == []
+    assert sheets[2].dispatch_blocked_reason is None
+    assert route(sheets[2]) == ("q", "b"), "untouched"
+
+
 async def test_undeclared_pair_uses_capacity_fallback(tmp_path: Path) -> None:
     """Control: without the declaration the specified default (capacity fallback) applies."""
     b, sheets = _pair(tmp_path, declared=False)
@@ -147,7 +189,14 @@ async def test_spread_voices_wait_instead_of_sharing_one_model(tmp_path: Path) -
 
 
 async def test_declaration_never_deadlocks_a_single_route_group(tmp_path: Path) -> None:
-    """Two group members with ONE possible model: validate refuses, runtime must still run."""
+    """Two group members with ONE possible model: validate refuses, runtime must still run.
+
+    The declaration still holds at the first seating: the second sheet is not
+    seated while the first RUNS on the only model. That wait ends when the
+    first finishes, so the group runs one after the other instead of hanging
+    or silently sharing. The escape from an unsatisfiable declaration belongs
+    to the failure walk (the test below), not to the first seating.
+    """
     _, built = build(
         tmp_path,
         n=2,
@@ -156,11 +205,85 @@ async def test_declaration_never_deadlocks_a_single_route_group(tmp_path: Path) 
     )
     sheets = sheets_to_execution_states(built)
     b = baton_for(sheets)
-    _, calls = await dispatch(
-        b,
-        config(model_concurrency={"p:a": 2}, active_executions={}),
+    c = config(model_concurrency={"p:a": 2}, active_executions={})
+    _, calls = await dispatch(b, c)
+    assert [call[1] for call in calls] == [1], "never two group members on one model at once"
+    assert sheets[2].dispatch_blocked_reason == "model_independence"
+
+    await b.handle_event(
+        SheetAttemptResult(
+            job_id="j",
+            sheet_num=1,
+            instrument_name="p",
+            attempt=1,
+            execution_success=True,
+            validation_pass_rate=100,
+        )
     )
-    assert len(calls) == 2, "an unsatisfiable declaration waits for nothing it cannot get"
+    _, calls = await dispatch(b, c)
+    assert [call[1] for call in calls] == [2], "the wait ends: the peer released the model"
+    assert not sheets[2].dispatch_blocked_reason
+
+
+async def test_failure_walk_escapes_an_unsatisfiable_declaration(tmp_path: Path) -> None:
+    """Seated on a taken model, a failed sheet with no independent route does not hang.
+
+    Both members name ONLY model a. The maker succeeds on a and holds it for the
+    rest of the epoch. The judge is seated on a only once the maker has released
+    it; when its attempt then fails, the walk has no entry left at all, so it
+    stays on its current route: the declaration never deadlocks a job (plan D5).
+    """
+    _, built = build(
+        tmp_path,
+        n=2,
+        chains=[{"profile": "p", "config": {"model": "a"}}],
+        per_sheet={"distinct_models": [[1, 2]]},
+    )
+    sheets = sheets_to_execution_states(built)
+    b = baton_for(sheets)
+    judge = sheets[2]
+    assert judge.distinct_model_group == 0
+    assert set(b._independence_skip_kw("j", judge)) == {"skip"}, "a declared sheet gets the walk"
+    _, undeclared_built = build(tmp_path / "control", n=1)
+    control = sheets_to_execution_states(undeclared_built)
+    assert control[1].distinct_model_group is None
+    plain = baton_for(control)
+    assert plain._independence_skip_kw("j", control[1]) == {}, "undeclared: the old call, unchanged"
+
+    # Exhausted walk: every remaining entry is skipped, and the sheet is untouched.
+    seated = state(9, (("p", "a"), ("p", "a"), ("p", "a")))
+    before = seated.model_dump()
+    assert seated.advance_fallback("unavailable", skip=lambda i, m: True) is None
+    assert seated.model_dump() == before
+
+
+async def test_failure_walk_steps_past_a_held_model(tmp_path: Path) -> None:
+    """With an independent route left, the failure walk takes it and skips the held one.
+
+    The judge's chain is a, b, c. It is seated on a. When that fails, the next
+    entry is b — which the maker has succeeded on — so the walk steps past b and
+    lands on c WITH c's own config. Each step is recorded.
+    """
+    maker = state(1, (("p", "b"),))
+    judge = state(2, (("p", "a"), ("p", "b"), ("r", "c")), distinct_model_group=0)
+    maker.distinct_model_group = 0
+    b = baton_for({1: maker, 2: judge}, {2: [1]})
+    b._jobs["j"].sheets[1].attempt_history.append(
+        {"attempt": 1, "epoch": 0, "instrument": "p", "model": "b", "success": True}
+    )
+
+    moved = judge.advance_fallback("unavailable", **b._independence_skip_kw("j", judge))
+    assert moved == "r"
+    assert (judge.instrument_name, judge.model) == ("r", "c")
+    head = judge.primary_config
+    assert head is not None and head.get("temperature") == 0.0, "position 0 is untouched"
+    landed = judge.fallback_configs[judge.current_instrument_index - 1]
+    assert landed is not None, "the entry it landed on carries a config"
+    assert landed.get("model") == "c", "it runs with c's own config"
+    assert [(h["from"], h["to"], h["reason"]) for h in judge.instrument_fallback_history] == [
+        ("p", "p", "independence"),
+        ("p", "r", "unavailable"),
+    ]
 
 
 def test_stage_keys_expand_to_the_concrete_sheets_of_a_fanned_out_stage(

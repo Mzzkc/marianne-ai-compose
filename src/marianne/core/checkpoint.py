@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import math
 import os
+from collections.abc import Callable
 from datetime import datetime
 from enum import Enum
 from typing import Any, Literal, Required, cast
@@ -415,6 +416,12 @@ class SheetState(BaseModel):
         "config and fallback order from it, and every dispatch-time move promotes one of "
         "its entries. None (old checkpoints) restores the primary's identity only.",
     )
+    distinct_model_group: int | None = Field(
+        default=None,
+        description="Index of the sheet.distinct_models group this sheet belongs to "
+        "(#607): sheets of one group are never seated on one effective model. "
+        "None (and old checkpoints) = no independence requirement.",
+    )
     dispatch_epoch: int = Field(
         default=0, ge=0, description="Generation bumped whenever flow reopens this sheet."
     )
@@ -685,7 +692,7 @@ class SheetState(BaseModel):
         description="Stable reason the ready sheet was most recently held by "
         "the dispatch scheduler instead of being started. Examples: "
         "model_concurrency, global_concurrency, rate_limited, circuit_breaker, "
-        "stagger. Cleared when the sheet dispatches or is reset.",
+        "model_independence, stagger. Cleared when the sheet dispatches or is reset.",
     )
     dispatch_blocked_at: datetime | None = Field(
         default=None,
@@ -1127,25 +1134,52 @@ class SheetState(BaseModel):
         """Whether there is another instrument in the fallback chain to try."""
         return self.current_instrument_index < len(self.fallback_chain)
 
-    def advance_fallback(self, reason: str) -> str | None:
+    def advance_fallback(
+        self,
+        reason: str,
+        *,
+        skip: Callable[[str, str | None], bool] | None = None,
+    ) -> str | None:
         """Advance to the next instrument in the fallback chain.
 
         Records the transition, switches instrument_name, resets retry
         budget, and increments current_instrument_index.
 
         Returns the new instrument name, or None if the chain is exhausted.
+
+        ``skip`` (declared independence, #607) names models the sheet must not
+        run on: ``skip(instrument, model)`` is True for an entry to step past.
+        The walk steps past those entries to the first acceptable one, and each
+        step is recorded like any other advance. When every remaining entry is
+        skipped the sheet is left exactly as it was, so the caller's
+        no-fallback branch still holds. Without ``skip`` nothing changes.
         """
         if not self.has_fallback_available:
             return None
 
+        # Decide how far to walk before touching anything, so a walk that runs
+        # off the end of the chain leaves the sheet untouched.
+        steps = 1
+        if skip is not None:
+            index = self.current_instrument_index
+            while self._entry_is_skipped(index, skip) and index + 1 < len(self.fallback_chain):
+                index += 1
+            if self._entry_is_skipped(index, skip):
+                _logger.warning(
+                    "baton.sheet.independence_walk_exhausted",
+                    extra={"sheet_num": self.sheet_num, "instrument": self.instrument_name},
+                )
+                return None
+            steps = index - self.current_instrument_index + 1
+
         from_instrument = self.instrument_name or ""
         self.fallback_attempts[from_instrument] = self.normal_attempts
 
-        # Capture the index BEFORE incrementing — the fallback we advance TO
-        # (and its index-aligned config) live at the pre-increment position.
-        idx = self.current_instrument_index
+        # The index captured BEFORE moving — the entry the walk LANDS on (and
+        # its index-aligned config) sits at ``current + steps - 1``.
+        idx = self.current_instrument_index + steps - 1
         to_instrument = self.fallback_chain[idx]
-        self.current_instrument_index += 1
+        self.current_instrument_index += steps
         self.instrument_name = to_instrument
 
         # Apply this fallback's own model override if its score-local alias
@@ -1166,15 +1200,21 @@ class SheetState(BaseModel):
         self.normal_attempts = 0
         self.completion_attempts = 0
 
-        # Record the transition
+        # Record the transition. A step past a skipped entry is a transition of
+        # its own, so the history shows the route not taken and why.
         import datetime as _dt
 
-        self.instrument_fallback_history.append({
-            "from": from_instrument,
-            "to": to_instrument,
-            "reason": reason,
-            "timestamp": _dt.datetime.now(tz=_dt.UTC).isoformat(),
-        })
+        origin = from_instrument
+        for offset in range(steps):
+            passed = self.fallback_chain[self.current_instrument_index - steps + offset]
+            last = offset == steps - 1
+            self.instrument_fallback_history.append({
+                "from": origin,
+                "to": passed,
+                "reason": reason if last else "independence",
+                "timestamp": _dt.datetime.now(tz=_dt.UTC).isoformat(),
+            })
+            origin = passed
 
         # Trim to prevent unbounded growth
         if len(self.instrument_fallback_history) > MAX_INSTRUMENT_FALLBACK_HISTORY:
@@ -1183,6 +1223,13 @@ class SheetState(BaseModel):
             )
 
         return to_instrument
+
+    def _entry_is_skipped(self, index: int, skip: Callable[[str, str | None], bool]) -> bool:
+        """Whether ``skip`` refuses the chain entry at ``index`` (past the end: no)."""
+        if index >= len(self.fallback_chain):
+            return False
+        config = self.fallback_configs[index] if index < len(self.fallback_configs) else {}
+        return bool(skip(self.fallback_chain[index], config.get("model")))
 
     def reset_for_retry(self) -> None:
         """Reset this sheet to PENDING with a full, fresh retry budget.

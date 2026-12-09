@@ -50,6 +50,7 @@ from marianne.validation.checks.config import (
     ValidationTypeCheck,
     VersionReferenceCheck,
 )
+from marianne.validation.checks.distinct_models import DistinctModelsCheck
 from marianne.validation.checks.instrument_effort import SheetEffortCheck
 from marianne.validation.checks.instrument_model_pin import UnpinnedModelCheck
 from marianne.validation.checks.instrument_tools import SheetToolsCheck
@@ -129,6 +130,7 @@ __all__ = [
     "ServedContextCheck",
     "InstrumentNameCheck",
     "InteractiveSupportCheck",
+    "DistinctModelsCheck",
     "ClassNameResolutionCheck",
     "ClassChainAvailabilityCheck",
     "ClassAliasProfileCheck",

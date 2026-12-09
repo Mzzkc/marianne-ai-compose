@@ -430,6 +430,7 @@ def sheets_to_execution_states(
             fallback_chain=list(sheet.instrument_fallbacks),
             fallback_configs=[dict(c) for c in sheet.instrument_fallback_configs],
             balance_chain=bool(getattr(sheet, "balance_chain", False)),
+            distinct_model_group=getattr(sheet, "distinct_model_group", None),
             primary_config=dict(sheet.instrument_config),
             sheet_timeout_seconds=sheet.timeout_seconds,
         )
@@ -1097,6 +1098,7 @@ class BatonAdapter:
                     s.adopt_authored_chain(
                         _authored_entries(sheet), finished=s.status in _KEEP_IDENTITY
                     )
+                    s.distinct_model_group = getattr(sheet, "distinct_model_group", None)
                     s.max_retries = max_retries
                     s.max_completion = max_completion
                     s.sheet_timeout_seconds = sheet.timeout_seconds
@@ -2017,6 +2019,7 @@ class BatonAdapter:
             state.adopt_authored_chain(
                 _authored_entries(sheet), finished=baton_status in _KEEP_IDENTITY
             )
+            state.distinct_model_group = getattr(sheet, "distinct_model_group", None)
             state.max_retries = max_retries
             state.max_completion = max_completion
             state.sheet_timeout_seconds = sheet.timeout_seconds

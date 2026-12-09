@@ -1353,7 +1353,7 @@ Each alias has a `profile:` (the registered instrument name from `mzt instrument
 and an optional `config:` (overrides merged with the profile's defaults).
 
 An alias may instead carry a `chain` of entries with `select` modifiers (GH #473):
-`spread` gives a fan-out's voices distinct models from one alias, `cycle` rotates
+`spread` casts a fan-out's voices on distinct entries (a starting cast, not a guarantee: declare `sheet.distinct_models` to require it), `cycle` rotates
 across sheets, `cheapest`/`widest` order by the profile's model table, and
 `balance` starts each sheet on the least-loaded entry at dispatch. The chain's
 other entries are that sheet's fallbacks, so one alias states the route and its
@@ -1374,11 +1374,13 @@ movements:
     instrument: reviewer           # three voices, three different models
 ```
 
-`spread` separates voices *within* one alias. A maker/judge pair (one analyst
-and one reviewer, one builder and one verdict) spans two aliases, so `spread`
-cannot keep them apart, and a capability class on either seat resolves per
-venue and can land both on one model. Cast the pair as two explicit chains in
-opposite orders, so the same index never names the same profile:
+`spread` separates voices *within* one alias, and only in the authored cast.
+A maker/judge pair (one analyst and one reviewer, one builder and one verdict)
+spans two aliases, so `spread` cannot keep them apart at all, and a capability
+class on either seat resolves per venue and can land both on one model. Two
+chains in opposite orders are NOT a guarantee either: they start on different
+models while every head is free, and capacity fallback seats both on the same
+model as soon as one head is full. Independence is declared, never inferred:
 
 ```yaml
 instruments:
@@ -1386,13 +1388,21 @@ instruments:
     chain: [claude-code, codex-cli, antigravity, opencode]
   reviewer:
     chain: [antigravity, opencode, codex-cli, claude-code]
+
+sheet:
+  distinct_models: [[2, 3]]   # the analyst and its reviewer never share a model
 ```
+
+Dispatch then refuses to seat the two on one model: the second moves to a free
+entry of its own chain or waits until the first releases its model. The same
+key declares a fan-out's independence (`distinct_models: [[5]]` for every voice
+of stage 5). Without the declaration, capacity fallback applies.
 
 A release sheet that reads both seats' context receipts
 (`.marianne/context-receipts/<job>/sheet-00NN-attempt-00M.yaml`, field
-`instrument`) can then refuse a same-instrument review as a last line, but the
-casting makes it impossible rather than unlikely. `examples/engineering/artifact-analysis.yaml`
-is the shipped shape.
+`instrument`) can still refuse a same-instrument review as a last line.
+`examples/engineering/artifact-analysis.yaml` is the shipped shape: the
+declaration up front, the receipt check behind it.
 
 ### Per-Sheet Instrument Assignment
 
@@ -1462,22 +1472,17 @@ sheet:
     4: [aider]
 ```
 
-
 When a ready sheet's primary model is at its concurrency limit, a sheet that
-has not attempted and is still on its primary starts on the first authored
-fallback that is registered, not rate-limited, not circuit-open, and under its
-own model limit (or instrument limit when no model limit is set). The fallback
-history records `capacity`. The chosen entry keeps its complete config, including
-model, effort and tools; the displaced primary remains in the fallback chain
-with its own config for later advances. Counts update as each sheet is assigned,
-so two ready sheets cannot take the same last slot in one dispatch pass.
-
-This applies without the opt-in `balance` modifier, which instead chooses the
-least-loaded entry. A sheet with attempt history, a sheet already at a fallback
-index, or one with an explicitly empty chain (`per_sheet_fallbacks: {2: []}`)
-keeps its route. If no eligible fallback has capacity, it waits. `mzt status`
-shows the blocked model and its running count/limit, also available in
-`status --json` as `dispatch_wait` and `dispatch_blocked_details`.
+has not attempted in its current dispatch epoch and is still on its primary
+starts on the first authored fallback that is eligible: loaded, neither
+rate-limited nor circuit-open, under its own limit, and not another ready
+sheet's own primary. The fallback history records `capacity`, and the chosen
+entry keeps its complete config, including model, effort and tools. Every
+rewind (a flow reopen, a retry reset) restores the chain exactly as authored,
+so a reopened loop member runs the primary with the primary's own effort and
+tools. An explicit empty fallback list (`per_sheet_fallbacks: {2: []}`) pins the
+sheet: nothing moves it and it waits for its primary. If no eligible fallback
+has capacity, the sheet waits, and `mzt status` shows the blocked model.
 
 Fallback chains resolve from most specific to least specific:
 1. `per_sheet_fallbacks[N]` — per-sheet override

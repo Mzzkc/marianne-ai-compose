@@ -169,20 +169,24 @@ async def capture_attempt(
     class Backend:
         pass
 
+    instrument = s.instrument_name
+    generation = adapter._baton.get_job_generation("j")
+    assert instrument is not None, "a sheet under test always stands on a route"
+    assert generation is not None, "'j' is registered before this runs"
     task, _mode = adapter._create_musician_task_after_acquire(
         job_id="j",
         sheet_num=s.sheet_num,
         sheet=sheet,
         state=s,
         backend=Backend(),  # type: ignore[arg-type]
-        effective_instrument=s.instrument_name,
+        effective_instrument=instrument,
         technique_manifest=None,
         technique_skill_docs={},
         mcp_config_path=None,
         output_router_active=False,
         mcp_code_bridge_active=False,
         mcp_bind_mounts=[],
-        event_generation=adapter._baton.get_job_generation("j"),
+        event_generation=generation,
         memory_manifest=None,
         memory_dispatch=None,
     )

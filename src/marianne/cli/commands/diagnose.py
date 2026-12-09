@@ -1514,6 +1514,11 @@ def _format_dispatch_wait_entry(entry: dict[str, Any]) -> str:
         return f"waiting for rate limit: {details.get('instrument', 'instrument')}"
     if reason == "circuit_breaker":
         return f"waiting for circuit breaker: {details.get('instrument', 'instrument')}"
+    if reason == "model_independence":
+        model_key = details.get("model_key") or "model"
+        peer = details.get("peer_sheet")
+        holder = f" by sheet {peer}" if peer is not None else ""
+        return f"waiting for a distinct model: {model_key} is held{holder}"
     if reason == "stagger":
         instrument = details.get("instrument", "instrument")
         remaining = details.get("remaining_ms")

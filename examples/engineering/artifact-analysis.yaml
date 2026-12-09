@@ -18,8 +18,9 @@
 # ║   ┌ review loop (2-3) until review/APPROVED, max 3 passes                     ║
 # ║   │ 2  Characterize    analyst calls REA, exports evidence/bundle.json,       ║
 # ║   │                    writes 02-characterization.md + 02-claims.yaml         ║
-# ║   └ 3  Review          a reviewer on ANOTHER model family checks every claim  ║
-# ║                        against the bundle alone; APPROVE or REWORK           ║
+# ║    └ 3  Review          a reviewer on ANOTHER model checks every claim        ║
+# ║                         against the bundle alone; APPROVE or REWORK. That     ║
+# ║                         independence is DECLARED, not cast (see below)        ║
 # ║    4  Release          cli: refuses unless APPROVED is newer than the claims, ║
 # ║                        the bundle digest is the preflight digest, and the     ║
 # ║                        reviewer's instrument differs from the analyst's       ║
@@ -50,14 +51,18 @@ instrument: analyst
 instrument_config:
   timeout_seconds: 1800
 
-# The judge must not be the analyst's model. Both seats are explicit chains in
-# OPPOSITE orders, so the same index never names the same profile: with every
-# instrument healthy the analyst is claude-code and the reviewer antigravity;
-# one unavailable head moves one seat, not both. A capability class would not
-# do here: `strong` resolves per venue (the first run of this score landed both
-# seats on codex-cli through a user class layer), and the release sheet, which
-# reads both context receipts, would refuse the same-instrument review after
-# the money was spent.
+# The judge must not be the analyst's model. Independence is DECLARED below
+# (`sheet.distinct_models: [[2, 3]]`): dispatch refuses to seat the analyst and
+# the reviewer on one model, and waits rather than share. The chains are in
+# OPPOSITE orders for AVAILABILITY only: with every instrument healthy the two
+# start on different profiles, and one unavailable head moves one seat, not
+# both. On their own, opposite orders guarantee nothing. Capacity fallback
+# seats both on the same model as soon as one head is full (GH #607). A
+# capability class would not do here either: `strong` resolves per venue (the
+# first run of this score landed both seats on codex-cli through a user class
+# layer), and the release sheet, which reads both context receipts, would
+# refuse the same-instrument review after the money was spent.
+
 instruments:
   analyst:
     chain: [claude-code, codex-cli, antigravity, opencode]
@@ -110,6 +115,10 @@ sheet:
       until: 'file("review/APPROVED").exists'
       max_iterations: 3
       cost_limit_usd: 20.0
+  # The analyst and its reviewer never share a model. Keyed by stage, like
+  # skip_when; each pass of the 2-3 loop is checked again. `mzt validate`
+  # refuses (V352) a declaration the chains cannot satisfy.
+  distinct_models: [[2, 3]]
   per_sheet_fallbacks:
     1: []
     4: []
