@@ -29,10 +29,6 @@ from pathlib import Path
 import pytest
 
 from tests._issue_607_review_harness import (
-
-# Capacity fallback alone can seat a maker and its judge, or two spread voices, on one
-# model. These pins need declared independence (#607 part 2), which is not merged yet.
-_NEEDS_DECLARATION = "needs declared independence (#607 part 2, not merged)"
     BatonAdapter,
     BatonCore,
     CheckpointState,
@@ -49,6 +45,11 @@ _NEEDS_DECLARATION = "needs declared independence (#607 part 2, not merged)"
     sheets_to_execution_states,
     state,
 )
+
+# Capacity fallback alone can seat a maker and its judge, or two spread voices, on one
+# model. These pins need declared independence (#607 part 2), which is not merged yet.
+_NEEDS_DECLARATION = "needs declared independence (#607 part 2, not merged)"
+
 
 
 @pytest.mark.skip(reason=_NEEDS_DECLARATION)

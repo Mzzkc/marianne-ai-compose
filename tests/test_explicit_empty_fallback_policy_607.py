@@ -25,6 +25,7 @@ from tests._issue_607_review_harness import baton_for, build, config, dispatch, 
 _NEEDS_DECLARATION = "needs declared independence (#607 part 2, not merged)"
 
 
+
 def _chain_of(sheet_fields: dict[str, Any], tmp_path: Path, **kw: Any) -> list[list[str]]:
     _, built = build(tmp_path, n=2, per_sheet=sheet_fields, **kw)
     return [list(sheet.instrument_fallbacks) for sheet in built]
