@@ -31,6 +31,13 @@ _WE_SET_WORKSPACE_ROOT = "MARIANNE_WORKSPACE_ROOT" not in os.environ
 os.environ.setdefault("MARIANNE_WORKSPACE_ROOT", _OWNED_WORKSPACE_ROOT)
 
 
+# Seeded fixture projects under tests/fixtures/ are gate inputs (copies for
+# solver2_gates tests), never repo tests. Their test files match pytest's
+# collection pattern but only import correctly from their own project root,
+# so collecting them from the repo root raises ImportError.
+collect_ignore_glob = ["fixtures/*"]  # noqa: F841 — pytest collects this name
+
+
 def pytest_sessionfinish(
     session: pytest.Session, exitstatus: int
 ) -> None:
