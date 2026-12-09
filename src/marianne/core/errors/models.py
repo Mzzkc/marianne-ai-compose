@@ -52,6 +52,7 @@ class ClassificationInput:
     exit_reason: ExitReason | None = None
     exception: Exception | None = None
     output_format: str | None = None
+    reset_timezone: str | None = None
 
 
 @dataclass

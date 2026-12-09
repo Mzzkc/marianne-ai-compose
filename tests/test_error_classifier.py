@@ -14,7 +14,7 @@ Tests cover:
 import json
 import re
 import signal
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -105,13 +105,14 @@ class TestParseResetTime:
         assert result >= 300.0
 
     def test_absolute_datetime_format(self, classifier: ErrorClassifier) -> None:
-        """Test provider reset timestamps with a full local date/time."""
-        reset_at = datetime.now() + timedelta(minutes=17, seconds=5)
+        """Test a provider reset timestamp with its clock explicitly declared."""
+        now = datetime(2026, 12, 8, 19, 53, 17, tzinfo=UTC)
+        reset_at = now + timedelta(minutes=17, seconds=5)
         text = (
             "Usage limit reached for 5 hour. "
             f"Your limit will reset at {reset_at:%Y-%m-%d %H:%M:%S}"
         )
-        result = classifier.parse_reset_time(text)
+        result = classifier.parse_reset_time(text, now=now, reset_timezone="UTC")
         assert result is not None
         assert result == pytest.approx(17 * 60 + 5, abs=10)
 

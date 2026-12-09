@@ -5,7 +5,8 @@ from datetime import UTC, datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
-from hypothesis import given, settings, strategies as st
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from marianne.core.errors.classifier import ErrorClassifier
 
@@ -19,13 +20,16 @@ def parse_at(text, now, zone):
     This adapter only omits the unsupported keyword at the RED commit; it
     neither replaces the parser nor supplies its answer.
     """
+
     class FrozenDatetime(datetime):
         @classmethod
         def now(cls, tz=None):
             return now.replace(tzinfo=None) if tz is None else now.astimezone(tz)
 
     parser = ErrorClassifier().parse_reset_time
-    kwargs = {"reset_timezone": zone} if "reset_timezone" in inspect.signature(parser).parameters else {}
+    kwargs = (
+        {"reset_timezone": zone} if "reset_timezone" in inspect.signature(parser).parameters else {}
+    )
     with patch("marianne.core.errors.classifier.datetime", FrozenDatetime):
         return parser(text, now=now, **kwargs)
 
@@ -59,3 +63,55 @@ def test_known_instant_never_overwaits(offset, clock, interval):
     true_interval = max(0, (target.astimezone(UTC) - now).total_seconds())
     assert wait is not None
     assert 1 <= wait <= min(86400, true_interval + 1)
+
+
+@pytest.mark.parametrize("remaining", [-100, 0, 0.3, 10, 299, 90000])
+def test_near_past_and_day_cap(remaining):
+    target = OBSERVED + timedelta(seconds=remaining)
+    expected = min(86400, max(1, (target.replace(microsecond=0) - OBSERVED).total_seconds()))
+    assert parse_at(f"reset at {target:%Y-%m-%d %H:%M:%S}", OBSERVED, "UTC") == expected
+
+
+@pytest.mark.parametrize("suffix", [" (UTC)", "Z", "+00:00", " UTC"])
+def test_explicit_zone_wins(suffix):
+    assert parse_at(MESSAGE + suffix, OBSERVED, "-08:00") == 42068
+
+
+@pytest.mark.parametrize("suffix", [" (Unknown/Zone)", "+99:00"])
+def test_invalid_explicit_zone_does_not_borrow_profile(suffix):
+    assert parse_at(MESSAGE + suffix, OBSERVED, "+08:00") == 60
+
+
+def test_dst_fold_chooses_earliest_instant_and_gap_rechecks():
+    now = datetime(2026, 11, 1, 5, 0, tzinfo=UTC)
+    assert parse_at("reset at 2026-11-01 01:30:00", now, "America/New_York") == 1800
+    assert parse_at("reset at 2026-03-08 02:30:00", now, "America/New_York") == 60
+
+
+def test_public_api_supports_zone():
+    assert "reset_timezone" in inspect.signature(ErrorClassifier.parse_reset_time).parameters
+
+
+@given(
+    zone=st.timezones(),
+    clock=st.datetimes(min_value=datetime(2020, 1, 2), max_value=datetime(2035, 12, 29)),
+    interval=st.integers(-3600, 200000),
+)
+@settings(max_examples=150, deadline=None)
+def test_iana_instant_never_overwaits(zone, clock, interval):
+    now = clock.replace(tzinfo=UTC)
+    target = (now + timedelta(seconds=interval)).astimezone(zone).replace(microsecond=0)
+    wait = parse_at(f"reset at {target:%Y-%m-%d %H:%M:%S}", now.astimezone(zone), zone.key)
+    remaining = max(0, (target.astimezone(UTC) - now).total_seconds())
+    assert wait is not None
+    assert 1 <= wait <= min(86400, remaining + 1)
+
+
+def test_original_issue_example():
+    now = datetime(2026, 12, 8, 17, 27, tzinfo=UTC)
+    assert parse_at("Your limit will reset at 2026-12-09 02:32:17", now, "+08:00") == 3917
+
+
+def test_naive_supplied_now_is_utc_and_invalid_declared_zone_rechecks():
+    assert parse_at(MESSAGE, OBSERVED.replace(tzinfo=None), "+08:00") == 13268
+    assert parse_at(MESSAGE, OBSERVED, "Unknown/Zone") == 60

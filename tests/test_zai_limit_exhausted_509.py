@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import yaml
@@ -92,8 +92,16 @@ class TestOpencodeRoute:
 class TestResetTime:
     def test_iso_reset_time_is_parsed_and_clamped_to_a_day(self) -> None:
         classifier = ErrorClassifier()
-        soon = (datetime.now() + timedelta(hours=2)).strftime("%Y-%m-%d %H:%M:%S")
-        wait = classifier.parse_reset_time(f"Limit Exhausted. Your limit will reset at {soon}")
+        soon = (datetime.now(UTC) + timedelta(hours=2)).strftime("%Y-%m-%d %H:%M:%S")
+        wait = classifier.parse_reset_time(
+            f"Limit Exhausted. Your limit will reset at {soon}", reset_timezone="UTC",
+        )
         assert wait is not None and 7000 <= wait <= 7300
-        far = classifier.parse_reset_time("Your limit will reset at 2099-01-01 00:00:00")
+        far = classifier.parse_reset_time(
+            "Your limit will reset at 2099-01-01 00:00:00", reset_timezone="UTC",
+        )
         assert far == 86400.0, "a multi-day reset is capped at the maximum wait"
+
+
+def test_unknown_dated_reset_is_a_bounded_recheck() -> None:
+    assert ErrorClassifier().parse_reset_time("Your limit will reset at 2099-01-01 00:00:00") == 60

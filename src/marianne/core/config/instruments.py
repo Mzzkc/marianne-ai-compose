@@ -35,6 +35,7 @@ from pydantic import (
 )
 
 from marianne.core.config.instrument_settings import EFFORT_LEVELS, EffortLevel
+from marianne.core.timezones import resolve_reset_timezone
 
 
 class InstrumentRouteBinding(BaseModel):
@@ -835,7 +836,42 @@ class CliOutputConfig(BaseModel):
     )
 
 
-class CliErrorConfig(BaseModel):
+class RateLimitErrorConfig(BaseModel):
+    """Rate-limit recognition and the provider's dated reset clock."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    rate_limit_patterns: list[str] = Field(
+        default_factory=list,
+        description="Regex patterns in stderr/stdout indicating rate limiting",
+    )
+    reset_timezone: str | None = Field(
+        default=None,
+        description="IANA zone or signed HH:MM offset for unzoned dated reset times. "
+        "Unknown clocks recheck after 60 seconds.",
+    )
+
+    @field_validator("reset_timezone")
+    @classmethod
+    def _validate_reset_timezone(cls, value: str | None) -> str | None:
+        if value is not None:
+            resolve_reset_timezone(value)
+        return value
+
+    @field_validator("rate_limit_patterns")
+    @classmethod
+    def _validate_rate_limit_patterns(cls, value: list[str]) -> list[str]:
+        import re
+
+        for pattern in value:
+            try:
+                re.compile(pattern)
+            except re.error as exc:
+                raise ValueError(f"Invalid error pattern regex {pattern!r}: {exc}") from exc
+        return value
+
+
+class CliErrorConfig(RateLimitErrorConfig):
     """How to detect errors from CLI instrument output.
 
     Supplements Marianne's existing ErrorClassifier with instrument-specific
@@ -847,10 +883,6 @@ class CliErrorConfig(BaseModel):
     success_exit_codes: list[int] = Field(
         default_factory=lambda: [0],
         description="Exit codes that indicate success",
-    )
-    rate_limit_patterns: list[str] = Field(
-        default_factory=list,
-        description="Regex patterns in stderr/stdout indicating rate limiting",
     )
     auth_error_patterns: list[str] = Field(
         default_factory=list,
@@ -897,7 +929,6 @@ class CliErrorConfig(BaseModel):
     )
 
     @field_validator(
-        "rate_limit_patterns",
         "auth_error_patterns",
         "unavailable_patterns",
         "capacity_patterns",
@@ -1323,6 +1354,8 @@ class HttpProfile(BaseModel):
         "(explicit null opts out).",
     )
 
+    errors: RateLimitErrorConfig = Field(default_factory=RateLimitErrorConfig)
+
     @field_validator("response_format")
     @classmethod
     def _validate_response_format(
@@ -1499,6 +1532,15 @@ class InstrumentProfile(BaseModel):
         default=None,
         description="HTTP-specific execution profile. Required when kind=http.",
     )
+
+    @property
+    def reset_timezone(self) -> str | None:
+        """Clock declared by the resolved profile's active transport."""
+        if self.kind == "cli" and self.cli is not None:
+            return self.cli.errors.reset_timezone
+        if self.kind == "http" and self.http is not None:
+            return self.http.errors.reset_timezone
+        return None
 
     def tools_refusal(
         self, tools: list[str], *, interactive: bool = False,

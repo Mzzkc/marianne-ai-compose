@@ -681,7 +681,13 @@ class OpenAICompatibleBackend(HttpxClientMixin, Backend):
 
         # Fall back to body text parsing
         if wait_seconds is None:
-            wait_seconds = self._error_classifier.extract_rate_limit_wait(body_text)
+            wait_seconds = self._error_classifier.extract_rate_limit_wait(
+                body_text,
+                # Direct API users may have no loaded profile: its clock is unknown.
+                reset_timezone=(
+                    self._loaded_profile.reset_timezone if self._loaded_profile else None
+                ),
+            )
 
         _logger.warning(
             "openai_compatible_rate_limited",

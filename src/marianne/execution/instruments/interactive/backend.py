@@ -741,7 +741,9 @@ class InteractiveCliBackend(WorkspaceMcpConfigMixin, Backend):
             screen, self._interactive.rate_limit_screen_patterns,
         )
         rate_limit_wait_seconds = (
-            _ERROR_CLASSIFIER.extract_rate_limit_wait(screen)
+            _ERROR_CLASSIFIER.extract_rate_limit_wait(
+                screen, reset_timezone=self._profile.reset_timezone,
+            )
             if rate_limited else None
         )
         error_type: str | None = None
@@ -764,7 +766,9 @@ class InteractiveCliBackend(WorkspaceMcpConfigMixin, Backend):
             )
             if rate_limited and rate_limit_wait_seconds is None:
                 rate_limit_wait_seconds = (
-                    _ERROR_CLASSIFIER.extract_rate_limit_wait(screen)
+                    _ERROR_CLASSIFIER.extract_rate_limit_wait(
+                        screen, reset_timezone=self._profile.reset_timezone,
+                    )
                 )
             if not rate_limited and self._scan_final_screen(
                 screen, self._cli.errors.auth_error_patterns,

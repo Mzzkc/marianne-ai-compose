@@ -389,6 +389,8 @@ class Backend(ABC):
         # Pass output_format to avoid false E009 for text-mode exit code 1
         output_format = getattr(self, "output_format", None)
         classified = self._error_classifier.classify(
+            # This result-only consumer has no profile; it discards suggested waits.
+            reset_timezone=None,
             stdout=effective_stdout,
             stderr=stderr,
             exit_code=exit_code,

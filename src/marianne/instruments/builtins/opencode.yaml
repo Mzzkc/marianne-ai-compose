@@ -227,6 +227,8 @@ cli:
     aggregate_tokens: false
   errors:
     success_exit_codes: [0]
+    # Z.AI coding-plan dated reset messages use UTC+8 (GH #608).
+    reset_timezone: "+08:00"
     rate_limit_patterns:
       - "rate.?limit"
       - "(?:error|status|code)[^\\w]*429"

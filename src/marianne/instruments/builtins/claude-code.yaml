@@ -411,6 +411,8 @@ cli:
     # Rate limit patterns — anchored to error contexts to avoid false
     # positives from incidental mentions in result output (F-497).
     # On successful exits, only stderr is scanned (guard in backend code).
+    # Z.AI coding-plan dated reset messages use UTC+8 (GH #608).
+    reset_timezone: "+08:00"
     rate_limit_patterns:
       - "rate.?limit"
       - "(?:error|status|code)[^\\w]*429"

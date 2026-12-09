@@ -1407,7 +1407,8 @@ class PluginCliBackend(WorkspaceMcpConfigMixin, Backend):
         reaches the baton instead of its 60 s default.
         """
         return _WAIT_CLASSIFIER.extract_rate_limit_wait(
-            self._rate_limit_scan_text(stdout, stderr)
+            self._rate_limit_scan_text(stdout, stderr),
+            reset_timezone=self._profile.reset_timezone,
         )
 
     def _check_rate_limit(

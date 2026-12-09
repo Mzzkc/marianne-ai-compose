@@ -1561,6 +1561,8 @@ def _classify_error(exec_result: ExecutionResult) -> _ErrorClassification:
         )
 
     classified = _classifier.classify(
+        # This result-only consumer has no profile; it discards suggested waits.
+        reset_timezone=None,
         # stdout is deliberately NOT passed: the baton matches error patterns
         # against stderr ONLY. An agent writing "401" or "authentication" into
         # stdout (e.g., building an auth module) is content, not an error — and

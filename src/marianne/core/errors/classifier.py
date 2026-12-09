@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 import signal
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from marianne.core.constants import (
@@ -18,6 +18,7 @@ from marianne.core.constants import (
     RESET_TIME_MINIMUM_WAIT_SECONDS,
 )
 from marianne.core.logging import get_logger
+from marianne.core.timezones import resolve_reset_timezone
 
 from .codes import ErrorCategory, ErrorCode, ExitReason
 from .models import ClassificationInput, ClassificationResult, ClassifiedError, ParsedCliError
@@ -29,6 +30,9 @@ _logger = get_logger("errors")
 
 # Log event name constant to avoid repetition across classify methods
 _EVT_ERROR_CLASSIFIED = "error_classified"
+
+# An unzoned dated statement identifies no instant. Recheck rather than guess.
+UNKNOWN_RESET_TIME_WAIT_SECONDS = 60.0
 
 
 # =============================================================================
@@ -295,34 +299,44 @@ class ErrorClassifier:
             return (target - local_now).total_seconds()
         return None
 
-    def parse_reset_time(self, text: str, now: datetime | None = None) -> float | None:
+    def parse_reset_time(
+        self, text: str, now: datetime | None = None, *, reset_timezone: str | None = None,
+    ) -> float | None:
         """Parse reset time from message and return seconds until reset.
 
         Supports patterns like:
         - "resets at 9pm" -> seconds until 9pm (or next day if past)
         - "resets at 21:00" -> seconds until 21:00
-        - "will reset at 2026-06-22 17:06:12" -> seconds until that local time
+        - "will reset at 2026-06-22 17:06:12" -> provider-zone instant or short recheck
         - "resets in 3 hours" -> 3 * 3600 seconds
         - "resets in 30 minutes" -> 30 * 60 seconds
 
         Args:
             text: Error message that may contain reset time info.
+            now: Optional pinned clock (naive means UTC for dated forms).
+            reset_timezone: Profile clock for unzoned dated timestamps; None means unknown.
 
         Returns:
             Seconds until reset, or None if no reset time found.
-            Returns minimum of RESET_TIME_MINIMUM_WAIT_SECONDS to avoid immediate retries.
+            Dated resets use a 1-second floor and day ceiling. Unknown dated clocks
+            recheck after 60 seconds. Other forms keep RESET_TIME_MINIMUM_WAIT_SECONDS.
             A reset further away than RESET_TIME_MAXIMUM_WAIT_SECONDS is clamped
             to it on purpose: wait, re-probe, wait again.
 
         Wall-clock forms ("resets 1:20pm (UTC)", "resets Nov 9, 3am") honour an
         optional month-day date and a parenthesised zone (UTC or IANA name).
-        ``now`` pins the clock for those forms (tests); defaults to the real time.
+        ``now`` pins the clock; for dated forms a naive ``now`` means UTC.
+        An explicit dated text zone wins over ``reset_timezone``. Ambiguous
+        local dates choose the earliest instant; nonexistent dates recheck.
         """
 
         absolute_datetime = re.search(
             r"\breset(?:s|ting)?\s+(?:at|on)\s+"
             r"(\d{4})-(\d{2})-(\d{2})[ T]"
-            r"(\d{1,2}):(\d{2})(?::(\d{2}))?",
+            r"(\d{1,2}):(\d{2})(?::(\d{2}))?"
+            r"(?:\s*\((?P<zone>[^()]{1,64})\)|"
+            r"\s*(?P<offset>[+-]\d{1,2}:\d{2})|(?P<z>Z)\b|"
+            r"\s+(?P<named>UTC\b|[A-Za-z_]+/[A-Za-z0-9_+/-]+))?",
             text,
             re.IGNORECASE,
         )
@@ -339,9 +353,30 @@ class ErrorClassifier:
             except ValueError:
                 reset_time = None
             if reset_time is not None:
-                return self._clamp_wait(
-                    (reset_time - datetime.now()).total_seconds()
+                declared = (
+                    absolute_datetime.group("zone") or absolute_datetime.group("offset")
+                    or ("UTC" if absolute_datetime.group("z") else None)
+                    or absolute_datetime.group("named") or reset_timezone
                 )
+                if declared is None:
+                    return UNKNOWN_RESET_TIME_WAIT_SECONDS
+                try:
+                    tz = resolve_reset_timezone(declared.strip())
+                except ValueError:
+                    return UNKNOWN_RESET_TIME_WAIT_SECONDS
+                # Round-trip both folds. A gap has no instant; a fold has two.
+                candidates = []
+                for fold in (0, 1):
+                    instant = reset_time.replace(tzinfo=tz, fold=fold).astimezone(UTC)
+                    if instant.astimezone(tz).replace(tzinfo=None) == reset_time:
+                        candidates.append(instant)
+                if not candidates:
+                    return UNKNOWN_RESET_TIME_WAIT_SECONDS
+                current = now if now is not None else datetime.now(UTC)
+                if current.tzinfo is None:
+                    current = current.replace(tzinfo=UTC)
+                dated_seconds = (min(candidates) - current.astimezone(UTC)).total_seconds()
+                return min(RESET_TIME_MAXIMUM_WAIT_SECONDS, max(1.0, dated_seconds))
 
         wall_clock = self._parse_wall_clock_reset(text, now)
         if wall_clock is not None:
@@ -410,7 +445,9 @@ class ErrorClassifier:
         # No pattern matched, return default wait
         return None
 
-    def extract_rate_limit_wait(self, text: str) -> float | None:
+    def extract_rate_limit_wait(
+        self, text: str, *, reset_timezone: str | None = None,
+    ) -> float | None:
         """Extract wait duration from rate limit error text.
 
         Supports common patterns from Anthropic, Claude Code, and generic APIs:
@@ -424,13 +461,15 @@ class ErrorClassifier:
             text: Error message or combined stdout/stderr.
 
         Returns:
-            Seconds to wait, clamped to [MIN, MAX], or None if no pattern matches.
+            Seconds to wait, or None if no pattern matches. Dated resets use
+            their instant bounds or the unknown-clock recheck; other forms
+            retain their existing [MIN, MAX] clamps.
         """
         if not text:
             return None
 
         # Defer to existing parse_reset_time for "resets in/at" patterns
-        reset_time = self.parse_reset_time(text)
+        reset_time = self.parse_reset_time(text, reset_timezone=reset_timezone)
         if reset_time is not None:
             return reset_time
 
@@ -487,6 +526,8 @@ class ErrorClassifier:
         exit_reason: ExitReason | None = None,
         exception: Exception | None = None,
         output_format: str | None = None,
+        *,
+        reset_timezone: str | None = None,
     ) -> ClassifiedError:
         """Classify an error based on output, exit code, and signal.
 
@@ -498,6 +539,7 @@ class ErrorClassifier:
         5. Unknown fallback
 
         Args:
+            reset_timezone: Profile clock for unzoned dated resets; None means unknown.
             stdout: Standard output from the command
             stderr: Standard error from the command
             exit_code: Process exit code (0 = success), None if killed by signal
@@ -579,7 +621,7 @@ class ErrorClassifier:
 
         # 3. Pattern-matching on output text
         pattern_result = self._classify_by_pattern(
-            combined, exit_code, exit_reason, exception,
+            combined, exit_code, exit_reason, exception, reset_timezone=reset_timezone,
         )
         if pattern_result is not None:
             return pattern_result
@@ -655,6 +697,8 @@ class ErrorClassifier:
         exit_code: int | None,
         exit_reason: ExitReason | None,
         exception: Exception | None,
+        *,
+        reset_timezone: str | None = None,
     ) -> ClassifiedError | None:
         """Classify error by matching output text against known patterns.
 
@@ -666,7 +710,7 @@ class ErrorClassifier:
         """
         # Quota exhaustion (most specific rate limit variant)
         if self._matches_any(combined, self.quota_exhaustion_patterns):
-            wait_seconds = self.parse_reset_time(combined)
+            wait_seconds = self.parse_reset_time(combined, reset_timezone=reset_timezone)
             if wait_seconds is None:
                 wait_seconds = DEFAULT_QUOTA_WAIT_SECONDS
             result = ClassifiedError(
@@ -1110,6 +1154,7 @@ class ErrorClassifier:
         output_format: str | None = None,
         *,
         input: ClassificationInput | None = None,
+        reset_timezone: str | None = None,
     ) -> ClassificationResult:
         """Classify execution errors using structured JSON parsing with fallback.
 
@@ -1140,6 +1185,7 @@ class ErrorClassifier:
             exception: Optional exception that was raised.
             output_format: Expected output format (e.g. "json").
             input: Bundled classification input (preferred over individual kwargs).
+            reset_timezone: Profile clock; bundled input takes precedence.
 
         Returns:
             ClassificationResult with primary error, secondary errors, and metadata.
@@ -1165,6 +1211,7 @@ class ErrorClassifier:
             exit_reason = input.exit_reason
             exception = input.exception
             output_format = input.output_format
+            reset_timezone = input.reset_timezone
         all_errors: list[ClassifiedError] = []
         raw_errors: list[ParsedCliError] = []
         classification_method = "structured"
@@ -1311,6 +1358,7 @@ class ErrorClassifier:
                 exit_reason=exit_reason,
                 exception=exception,
                 output_format=output_format,
+                reset_timezone=reset_timezone,
             )
             all_errors.append(fallback_error)
 
@@ -1330,7 +1378,9 @@ class ErrorClassifier:
                     combined_for_rate_limit, self.quota_exhaustion_patterns
                 ):
                     wait_seconds = (
-                        self.parse_reset_time(combined_for_rate_limit)
+                        self.parse_reset_time(
+                            combined_for_rate_limit, reset_timezone=reset_timezone,
+                        )
                         or DEFAULT_QUOTA_WAIT_SECONDS
                     )
                     rate_limit_error = ClassifiedError(

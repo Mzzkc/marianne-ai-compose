@@ -71,6 +71,7 @@ from marianne.core.config.instruments import (
     InteractiveGate,
     InteractiveUsageConfig,
     ModelCapacity,
+    RateLimitErrorConfig,
     ToolsMapping,
 )
 from marianne.core.config.job import (
@@ -247,6 +248,7 @@ ALL_CONFIG_MODELS: list[type[BaseModel]] = [
     CliCommand,
     CliOutputConfig,
     CliErrorConfig,
+    RateLimitErrorConfig,
     InteractiveGate,
     EffortMapping,
     ToolsMapping,
