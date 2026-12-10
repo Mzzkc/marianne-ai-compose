@@ -5,13 +5,22 @@ from datetime import UTC, datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
 from marianne.core.errors.classifier import ErrorClassifier
 
 MESSAGE = "Usage limit reached for 5 hour. Your limit will reset at 2026-12-09 07:34:25"
 OBSERVED = datetime(2026, 12, 8, 19, 53, 17, tzinfo=UTC)
+
+
+def expected_wait(true_interval):
+    """The whole contract for a known instant, so a stub returning 1 fails.
+
+    Past: not a known instant, recheck. Ahead: that long, at least a second,
+    at most a day.
+    """
+    return 60 if true_interval < 0 else min(86400, max(1, true_interval))
 
 
 def parse_at(text, now, zone):
@@ -60,21 +69,32 @@ def test_known_instant_never_overwaits(offset, clock, interval):
     sign = "+" if offset >= 0 else "-"
     zone = f"{sign}{abs(offset) // 60:02}:{abs(offset) % 60:02}"
     wait = parse_at(f"reset at {target:%Y-%m-%d %H:%M:%S}", now, zone)
-    true_interval = max(0, (target.astimezone(UTC) - now).total_seconds())
-    assert wait is not None
-    assert 1 <= wait <= min(86400, true_interval + 1)
+    assert wait == pytest.approx(expected_wait((target.astimezone(UTC) - now).total_seconds()))
 
 
 @pytest.mark.parametrize("remaining", [-100, 0, 0.3, 10, 299, 90000])
 def test_near_past_and_day_cap(remaining):
+    # -100 was 1 until review: an instant already past is not known, and a
+    # one-second wait on it retries a still-limited provider every second.
     target = OBSERVED + timedelta(seconds=remaining)
-    expected = min(86400, max(1, (target.replace(microsecond=0) - OBSERVED).total_seconds()))
+    expected = expected_wait((target.replace(microsecond=0) - OBSERVED).total_seconds())
     assert parse_at(f"reset at {target:%Y-%m-%d %H:%M:%S}", OBSERVED, "UTC") == expected
 
 
-@pytest.mark.parametrize("suffix", [" (UTC)", "Z", "+00:00", " UTC"])
-def test_explicit_zone_wins(suffix):
-    assert parse_at(MESSAGE + suffix, OBSERVED, "-08:00") == 42068
+@pytest.mark.parametrize(
+    ("suffix", "expected"),
+    [
+        # Zones other than UTC, so the old machine-zone reading (42,068 on a
+        # UTC clock) cannot pass by accident. The UTC spellings are pinned in
+        # test_reset_time_zone_608_rework.py.
+        ("+02:00", 34868),
+        (" (Europe/Berlin)", 38468),
+        ("-05:00", 60068),
+        (" (America/New_York)", 60068),
+    ],
+)
+def test_explicit_zone_wins(suffix, expected):
+    assert parse_at(MESSAGE + suffix, OBSERVED, "-08:00") == expected
 
 
 @pytest.mark.parametrize("suffix", [" (Unknown/Zone)", "+99:00"])
@@ -101,10 +121,12 @@ def test_public_api_supports_zone():
 def test_iana_instant_never_overwaits(zone, clock, interval):
     now = clock.replace(tzinfo=UTC)
     target = (now + timedelta(seconds=interval)).astimezone(zone).replace(microsecond=0)
+    local = target.replace(tzinfo=None)
+    # A repeated hour names two instants; that case has its own exact test.
+    first, second = (local.replace(tzinfo=zone, fold=f).utcoffset() for f in (0, 1))
+    assume(first == second)
     wait = parse_at(f"reset at {target:%Y-%m-%d %H:%M:%S}", now.astimezone(zone), zone.key)
-    remaining = max(0, (target.astimezone(UTC) - now).total_seconds())
-    assert wait is not None
-    assert 1 <= wait <= min(86400, remaining + 1)
+    assert wait == pytest.approx(expected_wait((target.astimezone(UTC) - now).total_seconds()))
 
 
 def test_original_issue_example():

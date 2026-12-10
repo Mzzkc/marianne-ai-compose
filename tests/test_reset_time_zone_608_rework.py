@@ -1,0 +1,155 @@
+"""Inputs two independent reviews proved wrong on the first #608 candidate.
+
+Each case is one exact message. Every test here failed at 7e0c55c0 except the
+two controls at the end and the machine-zone guard, which that commit already
+satisfied and which had no test.
+"""
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from marianne.core.errors.classifier import ErrorClassifier
+
+# Built from parts so the provider's refusal never appears whole in this file
+# or on a terminal showing it (the interactive screen detector reads terminals).
+STEM = "Your limit will " + "reset at "
+MESSAGE = "Usage limit " + "reached for 5 hour. " + STEM + "2026-12-09 07:34:25"
+OBSERVED = datetime(2026, 12, 8, 19, 53, 17, tzinfo=UTC)
+PROVIDER = 13268  # 07:34:25 at UTC+8, seen from OBSERVED
+AS_UTC = 42068  # the same wall time read as UTC: the original eight-hour over-wait
+RECHECK = 60
+DAY = 86400
+
+
+def wait(text, zone, now=OBSERVED):
+    return ErrorClassifier().parse_reset_time(text, now=now, reset_timezone=zone)
+
+
+# --- A stated time already past is not a known instant ----------------------
+
+
+def test_utc_providers_time_read_through_a_plus8_profile_is_a_recheck_not_one_second():
+    # 02:32:17 at UTC+8 is 18:32:17 UTC the day before: 81 minutes ago.
+    assert wait(STEM + "2026-12-09 02:32:17", "+08:00") == RECHECK
+
+
+@pytest.mark.parametrize("ago", [1, 100, 3600, 8 * 3600])
+def test_any_instant_already_past_is_the_bounded_recheck(ago):
+    stated = OBSERVED - timedelta(seconds=ago)
+    assert wait(f"{STEM}{stated:%Y-%m-%d %H:%M:%S}", "UTC") == RECHECK
+
+
+@pytest.mark.parametrize(
+    ("now", "expected"),
+    [
+        (datetime(2026, 11, 1, 5, 0, tzinfo=UTC), 1800),  # both 01:30s ahead: the earlier
+        (datetime(2026, 11, 1, 5, 45, tzinfo=UTC), 2700),  # first is past: the later
+        (datetime(2026, 11, 1, 6, 15, tzinfo=UTC), 900),
+        (datetime(2026, 11, 1, 7, 0, tzinfo=UTC), RECHECK),  # both past
+    ],
+)
+def test_repeated_hour_uses_the_instant_still_ahead(now, expected):
+    assert wait("reset at 2026-11-01 01:30:00", "America/New_York", now) == expected
+
+
+# --- Text that is a zone wins; text that is not a zone changes nothing ------
+
+
+@pytest.mark.parametrize(
+    ("suffix", "profile", "expected"),
+    [
+        (" UTC+8", None, PROVIDER),
+        (" UTC+8", "+08:00", PROVIDER),
+        (" UTC+08:00", "+08:00", PROVIDER),
+        (" UTC+08:00", "-08:00", PROVIDER),
+        (" GMT+8", None, PROVIDER),
+        ("+8:00", "-08:00", PROVIDER),
+        ("+0800", "-08:00", PROVIDER),
+        (" Z", "-08:00", AS_UTC),
+        (" Z", None, AS_UTC),
+        (" (Z)", "+08:00", AS_UTC),
+        (" utc", "+08:00", AS_UTC),
+        (" GMT", "+08:00", AS_UTC),
+        (" (EST)", "+08:00", 60068),  # a tz database key: fixed UTC-5
+    ],
+)
+def test_a_zone_written_in_the_message_is_read_whole(suffix, profile, expected):
+    assert wait(MESSAGE + suffix, profile) == expected
+
+
+@pytest.mark.parametrize("suffix", [" PST", " CST", " PM", " (PDT)"])
+def test_an_abbreviation_is_a_zone_nobody_can_resolve_so_the_time_is_not_trusted(suffix):
+    assert wait(MESSAGE + suffix, "+08:00") == RECHECK
+
+
+def test_fractional_seconds_do_not_hide_the_zone():
+    assert wait(STEM + "2026-12-09T07:34:25.123Z", "+08:00") == AS_UTC
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [" and/or retry later", " (see below)", " (5 hour window)", ". Please wait.", " or/and"],
+)
+def test_prose_after_the_time_leaves_the_profile_clock_in_force(tail):
+    assert wait(MESSAGE + tail, "+08:00") == PROVIDER
+    assert wait(MESSAGE + tail, None) == RECHECK
+
+
+# --- The dated parser never raises ------------------------------------------
+
+
+def test_year_one_east_of_utc_is_a_recheck():
+    assert wait(STEM + "0001-01-01 00:00:00", "+08:00") == RECHECK
+
+
+def test_year_9999_west_of_utc_is_the_day_cap():
+    assert wait(STEM + "9999-12-31 23:59:59", "-08:00") == DAY
+
+
+# --- The machine's own zone is never read -----------------------------------
+
+
+@pytest.fixture
+def machine_in_los_angeles():
+    import os
+    import time
+
+    before = os.environ.get("TZ")
+    os.environ["TZ"] = "America/Los_Angeles"
+    time.tzset()
+    try:
+        yield
+    finally:
+        if before is None:
+            del os.environ["TZ"]
+        else:
+            os.environ["TZ"] = before
+        time.tzset()
+
+
+def test_a_machine_in_another_zone_gets_the_same_wait(machine_in_los_angeles):
+    from unittest.mock import patch
+
+    class Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            # What the real clock would return: the machine's wall time when
+            # no zone is asked for. Reading it gave 70,868 s before #608.
+            if tz is None:
+                return OBSERVED.astimezone().replace(tzinfo=None)
+            return OBSERVED.astimezone(tz)
+
+    assert Frozen.now().hour == 11  # 19:53 UTC is 11:53 in Los Angeles: the fixture took
+    with patch("marianne.core.errors.classifier.datetime", Frozen):
+        assert ErrorClassifier().parse_reset_time(MESSAGE, reset_timezone="+08:00") == PROVIDER
+        assert ErrorClassifier().parse_reset_time(MESSAGE, reset_timezone=None) == RECHECK
+
+
+# --- Controls: what was right stays right -----------------------------------
+
+
+def test_the_reported_message_keeps_its_answers():
+    assert wait(MESSAGE, "+08:00") == PROVIDER
+    assert wait(MESSAGE, "Asia/Shanghai") == PROVIDER
+    assert wait(MESSAGE, None) == RECHECK

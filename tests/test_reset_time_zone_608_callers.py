@@ -168,3 +168,31 @@ def test_production_zone_census_has_no_silent_defaults():
     assert len(calls) == 7
     for path, node in calls:
         assert any(k.arg == "reset_timezone" for k in node.keywords), (path, node.lineno)
+
+
+def test_every_error_classification_call_states_its_clock():
+    """``.classify(`` reaches the same parser. Two classes own that name.
+
+    The technique router's ``classify`` takes agent output and has no clock; its
+    one call is on a variable named ``router``. Every other call is an
+    ``ErrorClassifier`` and must say which clock it has, even if that is none.
+    A new call of either kind changes a count here and has to be looked at.
+    """
+    root = Path(__file__).resolve().parents[1] / "src/marianne"
+    with_clock, routers, unexplained = [], [], []
+    for path in root.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+                continue
+            if node.func.attr != "classify":
+                continue
+            where = (path.name, node.lineno)
+            if any(k.arg == "reset_timezone" for k in node.keywords):
+                with_clock.append(where)
+            elif isinstance(node.func.value, ast.Name) and node.func.value.id == "router":
+                routers.append(where)
+            else:
+                unexplained.append(where)
+    assert unexplained == []
+    assert len(with_clock) == 3, with_clock
+    assert [name for name, _ in routers] == ["musician.py"], routers
