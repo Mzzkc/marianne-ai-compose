@@ -983,6 +983,11 @@
       },
       "parse": "ok"
     },
+    "venue:examples/engineering/assets/memory-eval/composition-design.yaml": {
+      "error": "3 validation errors for JobConfig\nname\n  Field required [type=missing, input_value={}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nsheet\n  Field required [type=missing, input_value={}, input_type=dict]\n    For further information visit https://errors",
+      "issues": {},
+      "parse": "error"
+    },
     "venue:examples/engineering/codebase-rewrite.yaml": {
       "issues": {
         "V325": 4,
@@ -1012,6 +1017,10 @@
       "parse": "ok"
     },
     "venue:examples/engineering/lovable-generator.yaml": {
+      "issues": {},
+      "parse": "ok"
+    },
+    "venue:examples/engineering/memory-eval.yaml": {
       "issues": {},
       "parse": "ok"
     },
