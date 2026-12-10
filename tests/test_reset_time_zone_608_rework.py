@@ -78,8 +78,8 @@ def test_a_zone_written_in_the_message_is_read_whole(suffix, profile, expected):
     assert wait(MESSAGE + suffix, profile) == expected
 
 
-@pytest.mark.parametrize("suffix", [" PST", " CST", " PM", " (PDT)"])
-def test_an_abbreviation_is_a_zone_nobody_can_resolve_so_the_time_is_not_trusted(suffix):
+@pytest.mark.parametrize("suffix", [" PST", " CST", " PDT", " (PDT)", " IST", " BST", " (CEST)"])
+def test_a_zone_abbreviation_nobody_can_resolve_means_the_time_is_not_trusted(suffix):
     assert wait(MESSAGE + suffix, "+08:00") == RECHECK
 
 
@@ -94,6 +94,37 @@ def test_fractional_seconds_do_not_hide_the_zone():
 def test_prose_after_the_time_leaves_the_profile_clock_in_force(tail):
     assert wait(MESSAGE + tail, "+08:00") == PROVIDER
     assert wait(MESSAGE + tail, None) == RECHECK
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        " API",
+        " ERROR",
+        " OK",
+        " I",
+        " N/A",
+        " TODO",
+        " See/Docs",
+        " IMPORTANT: retry",
+        " HTTP/1.1",
+        " -1",
+        " +1 more",
+        " -5 remaining",
+        " [20261210100301b3c57ab]",
+        " · retrying in 3s · attempt 3/10",
+    ],
+)
+def test_words_and_numbers_after_the_time_are_not_zones(tail):
+    # A capitalised word is not an abbreviation of a zone, and a signed number
+    # after a space is not an offset.
+    assert wait(MESSAGE + tail, "+08:00") == PROVIDER
+
+
+@pytest.mark.parametrize("suffix", ["+08", "-0800", " UTC-5", " GMT+1"])
+def test_offsets_attached_to_the_time_or_to_a_utc_prefix_are_zones(suffix):
+    expected = {"+08": PROVIDER, "-0800": 70868, " UTC-5": 60068, " GMT+1": 38468}[suffix]
+    assert wait(MESSAGE + suffix, None) == expected
 
 
 # --- The dated parser never raises ------------------------------------------

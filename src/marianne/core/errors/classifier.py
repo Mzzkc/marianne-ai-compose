@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 import signal
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from zoneinfo import ZoneInfo
 
 from marianne.core.constants import (
@@ -33,6 +33,82 @@ _EVT_ERROR_CLASSIFIED = "error_classified"
 
 # An unzoned dated statement identifies no instant. Recheck rather than guess.
 UNKNOWN_RESET_TIME_WAIT_SECONDS = 60.0
+
+# "reset at 2026-12-09 07:34:25", with optional seconds and fraction. What
+# follows the time is read separately by _zone_in_text.
+_DATED_RESET = re.compile(
+    r"\breset(?:s|ting)?\s+(?:at|on)\s+"
+    r"(\d{4})-(\d{2})-(\d{2})[ T](\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?",
+    re.IGNORECASE,
+)
+_UTC_NAMES = frozenset({"z", "utc", "gmt"})
+# Abbreviations that state a clock the tz database cannot resolve: several mean
+# more than one offset (CST, IST, BST). Seeing one, the stated time is not trusted.
+_UNRESOLVABLE_ZONE_ABBREVIATIONS = frozenset({
+    "PST", "PDT", "MDT", "CST", "CDT", "EDT", "AKST", "AKDT", "IST", "BST",
+    "CEST", "EEST", "WEST", "JST", "KST", "HKT", "SGT", "AEST", "AEDT", "ACST",
+    "ACDT", "AWST", "NZST", "NZDT",
+})
+# An offset glued to the time ("07:34:25+08:00", "+0800", "+8") ...
+_BARE_OFFSET = re.compile(r"([+-])(\d{1,2})(?::?(\d{2}))?")
+# ... or after a UTC/GMT prefix, which may follow a space ("UTC+8").
+_PREFIXED_OFFSET = re.compile(r"(?:UTC|GMT)([+-])(\d{1,2})(?::?(\d{2}))?", re.IGNORECASE)
+_PARENTHESISED = re.compile(r"\s*\(\s*([^()\s]{1,64})\s*\)")
+_TOKEN = re.compile(r"(\s?)([^\s()\[\],;\"']{1,64})")
+_TZ_KEY = re.compile(r"[A-Z][A-Za-z0-9_+-]*(?:/[A-Z][A-Za-z0-9_+-]*)+")
+
+
+def _fixed_offset(match: re.Match[str]) -> tzinfo | None:
+    hours, minutes = int(match[2]), int(match[3] or 0)
+    if hours > 23 or minutes > 59:
+        return None
+    delta = timedelta(hours=hours, minutes=minutes)
+    return timezone(delta if match[1] == "+" else -delta)
+
+
+def _zone_in_text(tail: str) -> tuple[tzinfo | None, bool]:
+    """Read a zone written straight after a dated reset time.
+
+    Returns ``(zone, claimed)``.
+
+    A token that IS a zone gives the zone: ``Z``, ``UTC``, ``GMT``, a signed
+    offset glued to the time or after a ``UTC``/``GMT`` prefix, a tz database
+    key (``Asia/Shanghai``, ``EST``), and any of those in parentheses.
+
+    A token that states a clock nobody can resolve gives ``(None, True)``: a
+    listed abbreviation (``PST``, ``IST``), an out-of-range offset, or anything
+    in parentheses that is shaped like a tz key and is not one
+    (``(Unknown/Zone)``). The profile's clock must not be put in its place.
+
+    Everything else is prose and gives ``(None, False)``: it changes nothing.
+    That includes capitalised words (``API``, ``OK``, ``N/A``) and a signed
+    number after a space (``-1``, ``+1 more``), which is a count, not an offset.
+    """
+    parenthesised = _PARENTHESISED.match(tail)
+    if parenthesised:
+        token, glued, in_parentheses = parenthesised[1], False, True
+    else:
+        bare = _TOKEN.match(tail)
+        if bare is None:
+            return None, False
+        token, glued, in_parentheses = bare[2].rstrip(".!?:"), bare[1] == "", False
+    if token.lower() in _UTC_NAMES:
+        return UTC, True
+    offset = _PREFIXED_OFFSET.fullmatch(token)
+    if offset is None and (glued or in_parentheses):
+        offset = _BARE_OFFSET.fullmatch(token)
+    if offset is not None:
+        return _fixed_offset(offset), True
+    if token in _UNRESOLVABLE_ZONE_ABBREVIATIONS:
+        return None, True
+    if _TZ_KEY.fullmatch(token) or (token.isupper() and token.isalpha()):
+        try:
+            return ZoneInfo(token), True
+        except (KeyError, ValueError, OSError):
+            # Shaped like a tz key and not one. In parentheses it was meant as
+            # a zone; a bare capitalised word (API, OK, N/A) was not.
+            return None, in_parentheses
+    return None, False
 
 
 # =============================================================================
@@ -318,65 +394,26 @@ class ErrorClassifier:
 
         Returns:
             Seconds until reset, or None if no reset time found.
-            Dated resets use a 1-second floor and day ceiling. Unknown dated clocks
-            recheck after 60 seconds. Other forms keep RESET_TIME_MINIMUM_WAIT_SECONDS.
+            A dated reset still ahead waits that long, at least a second and at
+            most a day. One with no known clock, or already past, rechecks after
+            60 seconds. Other forms keep RESET_TIME_MINIMUM_WAIT_SECONDS.
             A reset further away than RESET_TIME_MAXIMUM_WAIT_SECONDS is clamped
             to it on purpose: wait, re-probe, wait again.
 
         Wall-clock forms ("resets 1:20pm (UTC)", "resets Nov 9, 3am") honour an
         optional month-day date and a parenthesised zone (UTC or IANA name).
         ``now`` pins the clock; for dated forms a naive ``now`` means UTC.
-        An explicit dated text zone wins over ``reset_timezone``. Ambiguous
-        local dates choose the earliest instant; nonexistent dates recheck.
+        A zone written after a dated time wins over ``reset_timezone``; one that
+        cannot be resolved rechecks; prose after the time changes nothing. A
+        repeated local hour uses the earliest instant still ahead; a skipped
+        one rechecks.
         """
 
-        absolute_datetime = re.search(
-            r"\breset(?:s|ting)?\s+(?:at|on)\s+"
-            r"(\d{4})-(\d{2})-(\d{2})[ T]"
-            r"(\d{1,2}):(\d{2})(?::(\d{2}))?"
-            r"(?:\s*\((?P<zone>[^()]{1,64})\)|"
-            r"\s*(?P<offset>[+-]\d{1,2}:\d{2})|(?P<z>Z)\b|"
-            r"\s+(?P<named>UTC\b|[A-Za-z_]+/[A-Za-z0-9_+/-]+))?",
-            text,
-            re.IGNORECASE,
-        )
-        if absolute_datetime:
-            try:
-                reset_time = datetime(
-                    year=int(absolute_datetime.group(1)),
-                    month=int(absolute_datetime.group(2)),
-                    day=int(absolute_datetime.group(3)),
-                    hour=int(absolute_datetime.group(4)),
-                    minute=int(absolute_datetime.group(5)),
-                    second=int(absolute_datetime.group(6) or 0),
-                )
-            except ValueError:
-                reset_time = None
-            if reset_time is not None:
-                declared = (
-                    absolute_datetime.group("zone") or absolute_datetime.group("offset")
-                    or ("UTC" if absolute_datetime.group("z") else None)
-                    or absolute_datetime.group("named") or reset_timezone
-                )
-                if declared is None:
-                    return UNKNOWN_RESET_TIME_WAIT_SECONDS
-                try:
-                    tz = resolve_reset_timezone(declared.strip())
-                except ValueError:
-                    return UNKNOWN_RESET_TIME_WAIT_SECONDS
-                # Round-trip both folds. A gap has no instant; a fold has two.
-                candidates = []
-                for fold in (0, 1):
-                    instant = reset_time.replace(tzinfo=tz, fold=fold).astimezone(UTC)
-                    if instant.astimezone(tz).replace(tzinfo=None) == reset_time:
-                        candidates.append(instant)
-                if not candidates:
-                    return UNKNOWN_RESET_TIME_WAIT_SECONDS
-                current = now if now is not None else datetime.now(UTC)
-                if current.tzinfo is None:
-                    current = current.replace(tzinfo=UTC)
-                dated_seconds = (min(candidates) - current.astimezone(UTC)).total_seconds()
-                return min(RESET_TIME_MAXIMUM_WAIT_SECONDS, max(1.0, dated_seconds))
+        dated = _DATED_RESET.search(text)
+        if dated:
+            dated_wait = self._dated_reset_wait(dated, text[dated.end():], now, reset_timezone)
+            if dated_wait is not None:
+                return dated_wait
 
         wall_clock = self._parse_wall_clock_reset(text, now)
         if wall_clock is not None:
@@ -503,6 +540,57 @@ class ErrorClassifier:
                 return self._clamp_wait(value * multiplier)
 
         return None
+
+    @staticmethod
+    def _dated_reset_wait(
+        dated: re.Match[str],
+        tail: str,
+        now: datetime | None,
+        reset_timezone: str | None,
+    ) -> float | None:
+        """Seconds until a dated reset, or the short recheck when it names no instant.
+
+        Returns None only when the digits are not a calendar date, so the other
+        reset forms get their turn. Never raises.
+        """
+        try:
+            stated = datetime(
+                int(dated[1]), int(dated[2]), int(dated[3]),
+                int(dated[4]), int(dated[5]), int(dated[6] or 0),
+            )
+        except ValueError:
+            return None
+        zone, claimed = _zone_in_text(tail)
+        if zone is None:
+            if claimed or reset_timezone is None:
+                return UNKNOWN_RESET_TIME_WAIT_SECONDS
+            try:
+                zone = resolve_reset_timezone(reset_timezone)
+            except ValueError:
+                return UNKNOWN_RESET_TIME_WAIT_SECONDS
+        current = now if now is not None else datetime.now(UTC)
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=UTC)
+        # A repeated hour names two instants; a skipped hour names none.
+        ahead = []
+        for fold in (0, 1):
+            try:
+                instant = stated.replace(tzinfo=zone, fold=fold).astimezone(UTC)
+                if instant.astimezone(zone).replace(tzinfo=None) != stated:
+                    continue
+                seconds = (instant - current).total_seconds()
+            except OverflowError:
+                # Year 1 east of UTC is before the calendar: past. Year 9999
+                # west of it is after: further than any cap.
+                seconds = -1.0 if stated.year == 1 else RESET_TIME_MAXIMUM_WAIT_SECONDS
+            if seconds >= 0:
+                ahead.append(seconds)
+        if not ahead:
+            # Already past, or never existed. A past "reset time" is a clock
+            # misread or a stale message; a wait of one second on it retries a
+            # provider that is still limited once a second for hours.
+            return UNKNOWN_RESET_TIME_WAIT_SECONDS
+        return min(RESET_TIME_MAXIMUM_WAIT_SECONDS, max(1.0, min(ahead)))
 
     @staticmethod
     def _clamp_wait(seconds: float) -> float:
