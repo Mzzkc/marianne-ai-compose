@@ -1,0 +1,161 @@
+# Composition design gate for examples/engineering/memory-eval.yaml (GH #600, ME1/ME2).
+# Written before the score YAML. check_design.py proves structure, not semantics.
+goal:
+  statement: >
+    One score that runs the same tasks, seeds and stored memories against each
+    declared memory backend (none, files, cam; later backends plug in through the
+    same seam) and appends one row per backend per run to a versioned,
+    hash-chained ledger, with the diff against that backend's previous row.
+  observable_completion:
+    - A run with backends=none,files ends with two ledger rows, each carrying precision@k, judged quality, tokens per accepted result, latency, fixture and scorer hashes and the answering and judging instruments.
+    - A declared backend that is not healthy ends the run at the preflight sheet with its health record, before any model sheet starts and with no row written.
+    - The scorer self-test proves a perfect recall, a miss and a stale fact served as current, and each rule is shown to fail when broken.
+authority:
+  project_root: the examples/ tree of the marianne-ai-compose worktree
+  mutation: >
+    This score writes only under its own workspace, under a private directory
+    next to the workspace that the answer and judge sheets are never pointed at,
+    and appends to one ledger file. It reads ~/.marianne/conductor.yaml
+    (memory_backends.cam.default only, never written, key file never opened by
+    the harness) and writes nothing to any memory backend except scratch trees
+    it creates itself. src/, main, the conductor configuration and CAM are not
+    modified.
+forces:
+  - force: A declared backend must never be substituted or silently degraded (GH #574).
+    evidence: >
+      The #574 dispatch gate is not on origin/main 47bc025a (grep V351 finds an
+      unrelated output-contract code), so the score carries its own health refusal.
+      Live CAM health() answers degraded: CAM recall is lexical: no embedding provider.
+  - force: An answerer that judges itself inflates its own quality.
+    evidence: Instrument profile names are not family proof; the preflight resolves both models to families and refuses one family.
+  - force: A judge that sees the backend label can favour a backend.
+    evidence: The judge packet carries only a shuffled item id, the question, a reference and the candidate answer; a leak check refuses a packet that names a backend.
+  - force: A comparison across runs is only meaningful when the inputs did not move.
+    evidence: Every row carries the fixture and scorer sha256 and the diff says when either changed.
+  - force: Latency and token counts are noisy and partly estimated.
+    evidence: Rows carry the sample count, median and p95, and tokens_basis; the estimate is labelled estimate_chars_div_4.
+stages:
+  - id: preflight
+    instrument: cli
+    deterministic: true
+    depends_on: []
+    produces: 01-preflight.json
+    consumers: [recall]
+    join_owner: preflight sheet
+  - id: recall
+    instrument: cli
+    deterministic: true
+    depends_on: [preflight]
+    produces: 02-recall/<backend>.json, 03-answer-input.json
+    consumers: [answer, score]
+    join_owner: recall sheet
+  - id: answer
+    depends_on: [recall]
+    produces: 04-answers.json
+    consumers: [pack]
+    join_owner: answer sheet
+    sizing:
+      role: answerer, one family
+      tier: small
+      effort: low
+      tools: []
+      reason: >
+        Answers 32 short questions from the context given, with no tools. A small
+        model keeps the arms comparable; the same model answers every arm.
+  - id: pack
+    instrument: cli
+    deterministic: true
+    depends_on: [answer]
+    produces: 05-judge-input.json (backend-blind, reshuffled)
+    consumers: [judge]
+    join_owner: pack sheet
+  - id: judge
+    depends_on: [pack]
+    produces: 06-grades.json
+    consumers: [score]
+    join_owner: judge sheet
+    sizing:
+      role: blind judge, a different family from the answerer
+      tier: middle
+      effort: low
+      tools: []
+      reason: >
+        Grades each answer 0-4 against a reference and key points; it needs reading
+        and one JSON file, not tools. Pinned to a different family than the answerer.
+  - id: score
+    instrument: cli
+    deterministic: true
+    depends_on: [judge]
+    produces: 07-results.json and one ledger row per backend
+    consumers: [release]
+    join_owner: score sheet
+  - id: release
+    instrument: cli
+    deterministic: true
+    depends_on: [score]
+    produces: 08-release.json
+    consumers: [the operator who reads the ledger diff]
+    join_owner: release sheet
+context_flow:
+  - source: examples/engineering/assets/memory-eval/fixtures/*.json
+    destination: recall sheet and score sheet, read from disk by the driver and scorer
+    mechanism: path under {{ score_dir }}; hashed into every row
+  - source: backend recall results
+    destination: the answer sheet
+    mechanism: 03-answer-input.json inlined by the answer prompt, backend-blind
+  - source: private blind map (outside the workspace)
+    destination: pack, finish and score sheets only
+    mechanism: path passed to cli commands; never named in an AI sheet prompt
+  - source: candidate answers
+    destination: the judge sheet
+    mechanism: 05-judge-input.json, relabelled and reshuffled, no backend label
+injections:
+  - path: "{{ score_dir }}/assets/memory-eval/fixtures"
+    destination: read by cli sheets through the driver
+    required: true
+proof_obligations:
+  scorer_controls:
+    - control: perfect recall scores precision@k 1.0 and passes
+    - control: a miss scores 0.0 and fails
+    - control: a stale fact served as current fails even when precision@k is 1.0
+    - control: a stale fact ranked below its superseder is not served as current
+    - control: a stale fact ranked above its superseder fails on rank alone
+    - control: each rule broken on purpose (five mutants) is caught by a control
+    - control: the ledger detects a tampered earlier row
+  refusal_controls:
+    - control: cam declared with embeddings absent refuses at preflight with the live health record and writes no row
+    - control: an unreachable or unauthenticated cam endpoint refuses
+    - control: cam declared with no memory_backends.cam.default refuses
+    - control: answer and judge in one family refuse
+  integrated_journey:
+    - backends=none,files on this machine, real answer and judge calls, two ledger rows
+    - a second invocation proves the ledger is append-only (rows +2, earlier bytes unchanged)
+  validation_probes: each model sheet validation is probed with one good and one bad file
+compatibility:
+  policy: not_applicable
+  rationale: A new example score and assets; nothing existing is changed and no src/ file is touched.
+  migration_targets: []
+test_disposition:
+  removed: []
+verification_context:
+  source_binding: PYTHONPATH set to the candidate worktree src/ so the harness imports the candidate memory seam, not the main checkout's editable install
+  import_probe: >
+    PYTHONPATH=$PWD/src .venv/bin/python -c "import marianne.memory.backends.files.backend as b; print(b.__file__)"
+  process_control:
+    one_suite_at_a_time: true
+    yielded_process_cleanup: >
+      Run one gate at a time to completion; a gate left running is polled to its
+      end or its process group is terminated and reaped before it is rerun. No
+      background process is left after the run.
+repair_loop:
+  repair_stage: answer
+  reevaluate_stage: score
+  max_iterations: 1
+  escalation: >
+    A sheet whose validation fails is retried once by the conductor. Past that the
+    run fails and the operator reruns; a fixture or scorer edit is a new subject and
+    invalidates the previous ledger comparison (the diff reports fixture_changed).
+release:
+  stage: release
+  requires: [score]
+  candidate_hash_required: true

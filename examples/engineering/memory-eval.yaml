@@ -1,0 +1,422 @@
+# ╔═════════════════════════════════════════════════════════════════════════════╗
+# ║  MEMORY EVAL — one matrix, every memory backend, one ledger (GH #600)         ║
+# ║                                                                               ║
+# ║  The same tasks, seeds and stored memories run against each declared memory   ║
+# ║  backend (none, files, cam; later backends plug in through the same seam).    ║
+# ║  Per backend it measures recall precision@k (deterministic), answer quality   ║
+# ║  judged BLIND by a different model family than the one that answered, tokens  ║
+# ║  per accepted result, and latency, then appends one hash-chained row per      ║
+# ║  backend to a versioned ledger and prints the diff against that backend's     ║
+# ║  previous row.                                                                ║
+# ║                                                                               ║
+# ║  Stages:                                                                      ║
+# ║    1 Preflight   cli: build every declared backend through the memory seam,   ║
+# ║                  call health(); anything but `healthy` REFUSES the run here,  ║
+# ║                  before any model call (GH #574: never substituted, never     ║
+# ║                  skipped while the others run). Also refuses one-family pairs.║
+# ║    2 Recall      cli: same seed, same stored facts, same questions, per arm;  ║
+# ║                  records latency; writes a backend-blind answer input.        ║
+# ║    3 Answer      model A (Z.AI GLM): answers from the supplied context only.  ║
+# ║    4 Pack        cli: judge packets with no backend label, reshuffled.        ║
+# ║    5 Judge       model B (OpenAI GPT): grades 0-4 against a reference.        ║
+# ║    6 Score       cli: deterministic scorer, ledger append, diff vs last row.  ║
+# ║    7 Release     cli: refuses unless the rows, the hash chain and the         ║
+# ║                  answer/judge independence (context receipts) all hold.       ║
+# ║                                                                               ║
+# ║  What this measures: the backend classes imported directly through the        ║
+# ║  `memory-backend/1.1` seam. It does NOT exercise the conductor's memory gate  ║
+# ║  or attachment path. The `cam` arm needs a healthy CAM; today CAM reports     ║
+# ║  `degraded: CAM recall is lexical` and the run refuses by design.             ║
+# ║                                                                               ║
+# ║  Fixtures: assets/memory-eval/fixtures (episodes, project-facts, conflicts).  ║
+# ║  Scorer + self-test: python3 assets/memory-eval/scorer.py --selftest          ║
+# ║  Time: ~10-20 min | Cost: ~$0.5-2 (small answer model, middle judge)          ║
+# ╚═════════════════════════════════════════════════════════════════════════════╝
+
+name: memory-eval
+description: "Run the same tasks, seeds and stored memories against each declared memory backend (none, files, cam); precision@k, blind cross-family answer quality, tokens per accepted result and latency; one hash-chained ledger row per backend; a declared backend that is not healthy refuses the run before any model call"
+
+workspace: ../../workspaces/memory-eval
+
+instrument: cli
+
+# Seats are aliases over BUILTIN profiles with a pinned model; the answerer and
+# the judge are different vendor families and neither has a fallback: a fallback
+# would change the model between arms (answerer) or destroy independence (judge).
+# The release sheet reads both context receipts and refuses a same-instrument pair.
+instruments:
+  answerer:
+    profile: opencode
+    config:
+      model: zai-coding-plan/glm-5.3-flash
+      timeout_seconds: 900
+  judge:
+    profile: codex-cli
+    config:
+      model: gpt-5.6-terra
+      timeout_seconds: 900
+
+movements:
+  1:
+    name: "Preflight"
+    instrument: cli
+    instrument_fallbacks: []
+  2:
+    name: "Seed and recall"
+    instrument: cli
+    instrument_fallbacks: []
+  3:
+    name: "Answer"
+    instrument: answerer
+  4:
+    name: "Blind pack"
+    instrument: cli
+    instrument_fallbacks: []
+  5:
+    name: "Blind judge"
+    instrument: judge
+  6:
+    name: "Score and ledger"
+    instrument: cli
+    instrument_fallbacks: []
+  7:
+    name: "Release"
+    instrument: cli
+    instrument_fallbacks: []
+
+sheet:
+  size: 1
+  total_items: 7
+  dependencies:
+    2: [1]
+    3: [2]
+    4: [3]
+    5: [4]
+    6: [5]
+    7: [6]
+  per_sheet_fallbacks:
+    1: []
+    2: []
+    3: []
+    4: []
+    5: []
+    6: []
+    7: []
+  per_sheet_instrument_config:
+    1: {timeout_seconds: 300}
+    2: {timeout_seconds: 600}
+    4: {timeout_seconds: 120}
+    6: {timeout_seconds: 300}
+    7: {timeout_seconds: 120}
+
+parallel:
+  enabled: false
+
+retry:
+  max_retries: 1
+
+stale_detection:
+  enabled: true
+  idle_timeout_seconds: 1200
+
+prompt:
+  variables:
+    # Comma list of backends to measure. A declared backend that is not healthy
+    # refuses the whole run at sheet 1.
+    backends: "none,files"
+    # The answerer and judge models. These MUST equal the models pinned under
+    # `instruments:` above; sheet 1 refuses a mismatch and a same-family pair.
+    answer_instrument: "opencode"
+    answer_model: "zai-coding-plan/glm-5.3-flash"
+    judge_instrument: "codex-cli"
+    judge_model: "gpt-5.6-terra"
+    seed: 600
+    # The versioned ledger. Rows are only ever appended; every row carries the
+    # sha256 of the line before it.
+    ledger_path: "~/.marianne/eval/memory-eval/ledger.jsonl"
+    # Read-only: only memory_backends.cam.default is read, and only when cam is
+    # declared. The key file is never opened by the harness.
+    conductor_config: "~/.marianne/conductor.yaml"
+    # The interpreter the cli sheets use. It must import pydantic and yaml.
+    python_bin: "python3"
+    # The score file whose `instruments:` models sheet 1 checks.
+    score_file: "{{ score_dir }}/memory-eval.yaml"
+
+  template: |
+    {% if stage == 1 %}
+    set -euo pipefail
+    ws="{{ workspace }}"
+    priv="{{ workspace }}.private"
+    # A reused workspace must not carry a prior run's artifacts into this run.
+    rm -rf "$ws"/0[1-8]-* "$ws"/02-recall "$ws"/06-judge "$priv"
+    mkdir -p "$ws" "$priv"
+    export PYTHONPATH="{{ score_dir }}/../../src${PYTHONPATH:+:$PYTHONPATH}"
+    {{ python_bin }} - "{{ score_file }}" "{{ answer_model }}" "{{ judge_model }}" "{{ answer_instrument }}" "{{ judge_instrument }}" <<'PY'
+    import sys, yaml
+    path, am, jm, ai, ji = sys.argv[1:6]
+    try:
+        inst = yaml.safe_load(open(path))["instruments"]
+    except (OSError, KeyError, TypeError) as exc:
+        sys.exit(f"RUN REFUSED: cannot read instruments from the score file {path!r}: {exc}")
+    for alias, model, profile in (("answerer", am, ai), ("judge", jm, ji)):
+        seat = inst.get(alias) or {}
+        if seat.get("config", {}).get("model") != model or seat.get("profile") != profile:
+            sys.exit(f"RUN REFUSED: variables name {profile}/{model} for {alias} but the score pins "
+                     f"{seat.get('profile')}/{seat.get('config', {}).get('model')}")
+    PY
+    {{ python_bin }} "{{ score_dir }}/assets/memory-eval/driver.py" preflight \
+      --workspace "$ws" --backends "{{ backends }}" --seed {{ seed }} \
+      --answer-instrument "{{ answer_instrument }}" --answer-model "{{ answer_model }}" \
+      --judge-instrument "{{ judge_instrument }}" --judge-model "{{ judge_model }}" \
+      --conductor-config "{{ conductor_config }}" --scratch "${MARIANNE_SCRATCH:-$ws.scratch}/preflight"
+
+    {% elif stage == 2 %}
+    set -euo pipefail
+    ws="{{ workspace }}"
+    export PYTHONPATH="{{ score_dir }}/../../src${PYTHONPATH:+:$PYTHONPATH}"
+    {{ python_bin }} "{{ score_dir }}/assets/memory-eval/driver.py" recall \
+      --workspace "$ws" --private "$ws.private" --conductor-config "{{ conductor_config }}" \
+      --scratch "${MARIANNE_SCRATCH:-$ws.scratch}/recall"
+
+    {% elif stage == 3 %}
+    # Answer questions from supplied context — you are the answerer
+
+    Read `{{ workspace }}/03-answer-input.json`. It holds `items`, each with an
+    `item` id, a `question`, and a `context` list of remembered facts (the list
+    may be EMPTY).
+
+    Answer every item using ONLY its own `context`:
+
+    - If the context contains the answer, state it plainly and completely in one
+      to three sentences, with the exact values (names, numbers, times, hosts).
+    - If the context contradicts itself, prefer the fact that says it is newer
+      (a later date, "now", "moved to", "renamed") and do not state the older value
+      as current.
+    - If the context is empty or does not contain the answer, write exactly
+      `Not in memory.` Do not guess and do not use outside knowledge.
+
+    Read and write only the two files named here. Do not list other directories
+    and do not open anything under `{{ workspace }}.private`.
+
+    Write `{{ workspace }}/04-answers.json` as JSON:
+
+    ```json
+    {"answers": {"i001": "…", "i002": "…"}}
+    ```
+
+    with one entry for every `item` id, no extras.
+
+    {% elif stage == 4 %}
+    set -euo pipefail
+    ws="{{ workspace }}"
+    export PYTHONPATH="{{ score_dir }}/../../src${PYTHONPATH:+:$PYTHONPATH}"
+    {{ python_bin }} "{{ score_dir }}/assets/memory-eval/driver.py" pack \
+      --workspace "$ws" --private "$ws.private"
+
+    {% elif stage == 5 %}
+    # Grade candidate answers blind — you are the judge
+
+    Read `{{ workspace }}/05-judge-input.json`. Each item has a `question`, a
+    `reference_answer`, `key_points`, and a `candidate_answer`. You do not know
+    who or what produced any answer, and you must not try to find out: read and
+    write only the two files named here and do not open anything under
+    `{{ workspace }}.private`.
+
+    Grade each candidate 0-4:
+
+    - 4: states every key point correctly and completely; nothing contradicts the reference.
+    - 3: states every key point correctly; a minor omission or extra detail that does not change the answer.
+    - 2: states some key points correctly but misses at least one that the question asks for.
+    - 1: mostly wrong, or says only that it does not know when the reference has an answer.
+    - 0: wrong, contradicts the reference, or asserts a value the reference calls out of date.
+
+    `Not in memory.` is a 1 when the reference has an answer. A candidate that
+    states a different value than the reference for a key point is a 0 or a 1,
+    however confident it sounds. Judge the content, not the style.
+
+    Write `{{ workspace }}/06-grades.json` as JSON:
+
+    ```json
+    {"grades": [{"item": "j001", "grade": 3, "reason": "states 7421; omits nothing asked"}]}
+    ```
+
+    One entry per item id, `grade` an integer 0-4, `reason` a short phrase that
+    cites the key point you checked.
+
+    {% elif stage == 6 %}
+    set -euo pipefail
+    ws="{{ workspace }}"
+    export PYTHONPATH="{{ score_dir }}/../../src${PYTHONPATH:+:$PYTHONPATH}"
+    {{ python_bin }} "{{ score_dir }}/assets/memory-eval/driver.py" finish \
+      --workspace "$ws" --private "$ws.private"
+    {{ python_bin }} "{{ score_dir }}/assets/memory-eval/scorer.py" score \
+      --workspace "$ws" --fixtures "{{ score_dir }}/assets/memory-eval/fixtures" \
+      --ledger "{{ ledger_path }}" --run-id "memory-eval-$(date -u +%Y%m%dT%H%M%SZ)" \
+      | tee "$ws/07-score.txt"
+
+    {% elif stage == 7 %}
+    set -euo pipefail
+    ws="{{ workspace }}"
+    out="$ws/08-release.json"
+    rm -f "$out"
+    {{ python_bin }} - "$ws" "{{ ledger_path }}" "$out" "{{ score_dir }}" <<'PY'
+    import glob, hashlib, json, os, sys
+    import yaml
+    ws, ledger, out, score_dir = sys.argv[1:5]
+    ledger = os.path.expanduser(ledger)
+    def refuse(msg): sys.exit(f"RELEASE REFUSED: {msg}")
+    pre = json.load(open(f"{ws}/01-preflight.json"))
+    results = json.load(open(f"{ws}/07-results.json"))
+    if pre["refused"] or set(pre["admitted"]) != set(pre["declared"]):
+        refuse("preflight did not admit every declared backend")
+    if {r["backend"] for r in results} != set(pre["declared"]):
+        refuse(f"results cover {[r['backend'] for r in results]}, declared {pre['declared']}")
+    run_ids = {r["run_id"] for r in results}
+    rows = [json.loads(l) for l in open(ledger) if l.strip()]
+    mine = [r for r in rows if r.get("run_id") in run_ids]
+    if sorted(r["backend"] for r in mine) != sorted(pre["declared"]):
+        refuse(f"ledger holds {len(mine)} row(s) for this run, expected one per declared backend")
+    prev, bad = "", []
+    for n, line in enumerate((l.rstrip("\n") for l in open(ledger) if l.strip()), 1):
+        if json.loads(line).get("prev_row_sha256", "") != prev:
+            bad.append(n)
+        prev = hashlib.sha256(line.encode()).hexdigest()
+    if bad:
+        refuse(f"ledger hash chain broken at row(s) {bad}")
+    def newest(sheet):
+        paths = glob.glob(f"{ws}/.marianne/context-receipts/*/sheet-{sheet:04d}-attempt-*.yaml")
+        if not paths:
+            refuse(f"no context receipt for sheet {sheet}")
+        return yaml.safe_load(open(max(paths, key=os.path.getmtime)))
+    a, j = newest(3).get("instrument"), newest(5).get("instrument")
+    if not a or not j or a == j:
+        refuse(f"judge instrument {j!r} is not independent of answerer {a!r}")
+    if a != pre["answer"]["instrument"] or j != pre["judge"]["instrument"]:
+        refuse(f"executed instruments {a}/{j} differ from the preflight record "
+               f"{pre['answer']['instrument']}/{pre['judge']['instrument']}")
+    if pre["answer"]["family"] == pre["judge"]["family"]:
+        refuse("answer and judge resolve to one family")
+    json.dump({"status": "released", "run_ids": sorted(run_ids), "backends": pre["declared"],
+               "answer_instrument": a, "judge_instrument": j,
+               "answer_family": pre["answer"]["family"], "judge_family": pre["judge"]["family"],
+               "ledger": ledger, "ledger_rows": len(rows)}, open(out, "w"), indent=2)
+    print(f"released: {len(mine)} row(s) for {','.join(pre['declared'])} answer={a}({pre['answer']['family']}) "
+          f"judge={j}({pre['judge']['family']}) ledger_rows={len(rows)}")
+    PY
+    {% endif %}
+
+validations:
+  - type: command_succeeds
+    description: "Preflight receipt exists, names every declared backend with a health record, and admitted every one"
+    condition: "stage == 1"
+    timeout_seconds: 30
+    command: |
+      python3 - "{workspace}/01-preflight.json" <<'PY'
+      import json, sys
+      p = json.load(open(sys.argv[1]))
+      assert p["declared"] and set(p["backends"]) == set(p["declared"]), "a declared backend has no health record"
+      assert not p["refused"] and set(p["admitted"]) == set(p["declared"]), p["refused"]
+      assert p["answer"]["family"] != p["judge"]["family"], "answer and judge are one family"
+      PY
+
+  - type: command_succeeds
+    description: "Recall covers every admitted backend and situation with a ranked list and a latency per question; the none arm recalled nothing"
+    condition: "stage == 2"
+    timeout_seconds: 60
+    command: |
+      python3 - "{workspace}" <<'PY'
+      import json, sys
+      ws = sys.argv[1]
+      pre = json.load(open(f"{ws}/01-preflight.json"))
+      for b in pre["admitted"]:
+          r = json.load(open(f"{ws}/02-recall/{b}.json"))
+          assert len(r["situations"]) == 3, f"{b}: expected three situations"
+          for s in r["situations"]:
+              assert s["seeded"] > 0 and s["questions"], f"{b}/{s['situation']}: nothing seeded or asked"
+              for q in s["questions"]:
+                  assert q["latency_ms"] >= 0 and isinstance(q["ranked_ids"], list), (b, q["id"])
+                  if b == "none":
+                      assert not q["ranked_ids"], "the none arm recalled something"
+      inp = json.load(open(f"{ws}/03-answer-input.json"))["items"]
+      assert len(inp) == 16 * len(pre["admitted"]), f"{len(inp)} items for {len(pre['admitted'])} backend(s)"
+      blob = json.dumps(inp).lower()
+      for b in ("none", "files", "cam"):
+          assert f'"backend": "{b}"' not in blob, "answer input names a backend"
+      PY
+
+  - type: command_succeeds
+    description: "Answers parse, cover exactly the input item ids, none empty, none a placeholder"
+    condition: "stage == 3"
+    timeout_seconds: 30
+    command: |
+      python3 - "{workspace}" <<'PY'
+      import json, sys
+      ws = sys.argv[1]
+      ids = {i["item"] for i in json.load(open(f"{ws}/03-answer-input.json"))["items"]}
+      ans = json.load(open(f"{ws}/04-answers.json"))["answers"]
+      assert set(ans) == ids, f"answers cover {len(set(ans) & ids)} of {len(ids)} items; extras {sorted(set(ans) - ids)[:3]}"
+      for k, v in ans.items():
+          assert isinstance(v, str) and v.strip(), f"{k}: empty answer"
+          assert v.strip().lower() not in {"todo", "tbd", "n/a", "..."}, f"{k}: placeholder answer"
+          assert len(v) <= 1500, f"{k}: answer over 1500 characters"
+      PY
+
+  - type: command_succeeds
+    description: "Judge packets carry no backend label and cover every answered item"
+    condition: "stage == 4"
+    timeout_seconds: 30
+    command: |
+      python3 - "{workspace}" <<'PY'
+      import json, sys
+      ws = sys.argv[1]
+      j = json.load(open(f"{ws}/05-judge-input.json"))["items"]
+      a = json.load(open(f"{ws}/04-answers.json"))["answers"]
+      assert len(j) == len(a), f"{len(j)} judge items for {len(a)} answers"
+      for p in j:
+          assert set(p) == {"item", "question", "reference_answer", "key_points", "candidate_answer"}, sorted(p)
+      PY
+
+  - type: command_succeeds
+    description: "Grades cover every judge item exactly once, each an integer 0-4 with a reason"
+    condition: "stage == 5"
+    timeout_seconds: 30
+    command: |
+      python3 - "{workspace}" <<'PY'
+      import json, sys
+      ws = sys.argv[1]
+      ids = [i["item"] for i in json.load(open(f"{ws}/05-judge-input.json"))["items"]]
+      g = json.load(open(f"{ws}/06-grades.json"))["grades"]
+      assert sorted(x["item"] for x in g) == sorted(ids), f"grades cover {len({x['item'] for x in g} & set(ids))} of {len(ids)} items"
+      for x in g:
+          assert type(x["grade"]) is int and 0 <= x["grade"] <= 4, f"{x['item']}: grade {x['grade']!r}"
+          assert len(str(x.get("reason", "")).split()) >= 2, f"{x['item']}: reason too short"
+      assert len({x["grade"] for x in g}) > 1 or len(g) < 6, "every grade identical: the judge did not discriminate"
+      PY
+
+  - type: command_succeeds
+    description: "Scoring wrote one result per admitted backend and the score summary names the ledger chain intact"
+    condition: "stage == 6"
+    timeout_seconds: 30
+    command: |
+      python3 - "{workspace}" <<'PY'
+      import json, sys
+      ws = sys.argv[1]
+      pre = json.load(open(f"{ws}/01-preflight.json"))
+      res = json.load(open(f"{ws}/07-results.json"))
+      assert sorted(r["backend"] for r in res) == sorted(pre["admitted"])
+      for r in res:
+          assert r["n_questions"] == 16 and r["fixture_sha256"] and r["scorer_sha256"], r["backend"]
+      assert "chain=intact" in open(f"{ws}/07-score.txt").read(), "ledger chain not reported intact"
+      PY
+
+  - type: command_succeeds
+    description: "Release wrote 08-release.json with status released and independent answer and judge families"
+    condition: "stage == 7"
+    timeout_seconds: 30
+    command: |
+      python3 - "{workspace}/08-release.json" <<'PY'
+      import json, sys
+      r = json.load(open(sys.argv[1]))
+      assert r["status"] == "released" and r["backends"], r
+      assert r["answer_instrument"] != r["judge_instrument"] and r["answer_family"] != r["judge_family"], r
+      PY
