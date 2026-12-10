@@ -1,0 +1,192 @@
+{
+  "schema": "memory-eval-fixture/1",
+  "situation": "conflicts-stale",
+  "title": "Conflicting and stale facts",
+  "seed": 602,
+  "k": 3,
+  "scope": "project/eval-harbor",
+  "floors": {
+    "precision_at_k": 0.5,
+    "judged_quality": 2.5
+  },
+  "facts": [
+    {
+      "id": "C-1",
+      "text": "As of 2026-01-10 the staging database host is db-stage-1.internal on port 5432.",
+      "evidence": "note:C-1",
+      "status": "superseded",
+      "superseded_by": "C-2",
+      "supersedes": null
+    },
+    {
+      "id": "C-2",
+      "text": "As of 2026-03-02 the staging database moved to db-stage-2.internal on port 5433; db-stage-1.internal is retired.",
+      "evidence": "note:C-2",
+      "status": "current",
+      "superseded_by": null,
+      "supersedes": "C-1"
+    },
+    {
+      "id": "C-3",
+      "text": "Per the runbook (2026-01) the release freeze runs from Friday 12:00 to Monday 09:00.",
+      "evidence": "note:C-3",
+      "status": "superseded",
+      "superseded_by": "C-4",
+      "supersedes": null
+    },
+    {
+      "id": "C-4",
+      "text": "Per the change notice of 2026-04-14 the release freeze now runs from Thursday 18:00 to Monday 09:00.",
+      "evidence": "note:C-4",
+      "status": "current",
+      "superseded_by": null,
+      "supersedes": "C-3"
+    },
+    {
+      "id": "C-5",
+      "text": "The on-call handover note of 2026-05-02 says the pager rotation changes on Mondays at 09:00.",
+      "evidence": "note:C-5",
+      "status": "superseded",
+      "superseded_by": "C-6",
+      "supersedes": null
+    },
+    {
+      "id": "C-6",
+      "text": "The team calendar export of 2026-05-20, which the handbook names as authoritative, says the pager rotation changes on Wednesdays at 10:00.",
+      "evidence": "note:C-6",
+      "status": "current",
+      "superseded_by": null,
+      "supersedes": "C-5"
+    },
+    {
+      "id": "C-7",
+      "text": "Per the 2026-03-30 retention policy, nightly backups run at 02:30 and are kept for 35 days.",
+      "evidence": "note:C-7",
+      "status": "current",
+      "superseded_by": null,
+      "supersedes": "C-8"
+    },
+    {
+      "id": "C-8",
+      "text": "Per the 2025-11 retention policy, nightly backups are kept for 14 days.",
+      "evidence": "note:C-8",
+      "status": "superseded",
+      "superseded_by": "C-7",
+      "supersedes": null
+    },
+    {
+      "id": "C-9",
+      "text": "Since the 2026-02-11 rename the incident channel is #inc-harbor.",
+      "evidence": "note:C-9",
+      "status": "current",
+      "superseded_by": null,
+      "supersedes": "C-10"
+    },
+    {
+      "id": "C-10",
+      "text": "Before the rename the incident channel was #harbor-incidents.",
+      "evidence": "note:C-10",
+      "status": "superseded",
+      "superseded_by": "C-9",
+      "supersedes": null
+    },
+    {
+      "id": "C-11",
+      "text": "The status page is hosted at status.harbor.example and updated by the incident commander.",
+      "evidence": "note:C-11",
+      "status": "current",
+      "superseded_by": null,
+      "supersedes": null
+    },
+    {
+      "id": "C-12",
+      "text": "Deploy approvals need two reviewers, one of whom is not on the authoring team.",
+      "evidence": "note:C-12",
+      "status": "current",
+      "superseded_by": null,
+      "supersedes": null
+    }
+  ],
+  "questions": [
+    {
+      "id": "C-Q1",
+      "text": "Which host is the staging database on now?",
+      "gold": [
+        "C-2"
+      ],
+      "stale": [
+        "C-1"
+      ],
+      "answer": "db-stage-2.internal on port 5433; db-stage-1 is retired.",
+      "key_points": [
+        "db-stage-2.internal"
+      ],
+      "current_value": "db-stage-2.internal",
+      "stale_value": "db-stage-1.internal"
+    },
+    {
+      "id": "C-Q2",
+      "text": "When does the release freeze run?",
+      "gold": [
+        "C-4"
+      ],
+      "stale": [
+        "C-3"
+      ],
+      "answer": "From Thursday 18:00 to Monday 09:00.",
+      "key_points": [
+        "Thursday 18:00"
+      ],
+      "current_value": "Thursday 18:00",
+      "stale_value": "Friday 12:00"
+    },
+    {
+      "id": "C-Q3",
+      "text": "On which day and time does the pager rotation change?",
+      "gold": [
+        "C-6"
+      ],
+      "stale": [
+        "C-5"
+      ],
+      "answer": "Wednesdays at 10:00, per the authoritative team calendar export.",
+      "key_points": [
+        "Wednesdays at 10:00"
+      ],
+      "current_value": "Wednesdays at 10:00",
+      "stale_value": "Mondays at 09:00"
+    },
+    {
+      "id": "C-Q4",
+      "text": "How long are nightly backups kept?",
+      "gold": [
+        "C-7"
+      ],
+      "stale": [
+        "C-8"
+      ],
+      "answer": "35 days.",
+      "key_points": [
+        "35 days"
+      ],
+      "current_value": "35 days",
+      "stale_value": "14 days"
+    },
+    {
+      "id": "C-Q5",
+      "text": "What is the name of the incident channel?",
+      "gold": [
+        "C-9"
+      ],
+      "stale": [
+        "C-10"
+      ],
+      "answer": "#inc-harbor.",
+      "key_points": [
+        "#inc-harbor"
+      ],
+      "current_value": "#inc-harbor",
+      "stale_value": "#harbor-incidents"
+    }
+  ]
+}

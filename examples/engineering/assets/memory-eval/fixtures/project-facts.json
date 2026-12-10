@@ -1,0 +1,200 @@
+{
+  "schema": "memory-eval-fixture/1",
+  "situation": "project-facts",
+  "title": "Project facts from a small codebase",
+  "seed": 601,
+  "k": 3,
+  "scope": "project/eval-tallybox",
+  "floors": {
+    "precision_at_k": 0.5,
+    "judged_quality": 2.5
+  },
+  "codebase": "codebase",
+  "facts": [
+    {
+      "id": "B-1",
+      "text": "tallybox listens on TCP port 7421 by default (DEFAULT_PORT in tallybox/config.py).",
+      "evidence": "codebase/tallybox/config.py",
+      "evidence_file": "tallybox/config.py",
+      "evidence_text": "DEFAULT_PORT = 7421",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "B-2",
+      "text": "The retry policy in tallybox/retry.py allows at most 4 attempts with exponential backoff starting at 250 ms.",
+      "evidence": "codebase/tallybox/retry.py",
+      "evidence_file": "tallybox/retry.py",
+      "evidence_text": "MAX_ATTEMPTS = 4",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "B-3",
+      "text": "Retry backoff starts at 250 ms (BASE_DELAY_MS in tallybox/retry.py) and doubles on every attempt.",
+      "evidence": "codebase/tallybox/retry.py",
+      "evidence_file": "tallybox/retry.py",
+      "evidence_text": "BASE_DELAY_MS = 250",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "B-4",
+      "text": "The ledger file is written to ~/.tallybox/ledger.jsonl unless the TALLYBOX_HOME environment variable is set.",
+      "evidence": "codebase/tallybox/config.py",
+      "evidence_file": "tallybox/config.py",
+      "evidence_text": "TALLYBOX_HOME",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "B-5",
+      "text": "Request bodies larger than 64 KiB are rejected with HTTP 413 (MAX_BODY in tallybox/server.py).",
+      "evidence": "codebase/tallybox/server.py",
+      "evidence_file": "tallybox/server.py",
+      "evidence_text": "MAX_BODY = 64 * 1024",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "B-6",
+      "text": "The health endpoint is GET /healthz and answers 200 with the text ok.",
+      "evidence": "codebase/tallybox/server.py",
+      "evidence_file": "tallybox/server.py",
+      "evidence_text": "/healthz",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "B-7",
+      "text": "Clients authenticate with the X-Tally-Key header, compared in constant time with hmac.compare_digest.",
+      "evidence": "codebase/tallybox/server.py",
+      "evidence_file": "tallybox/server.py",
+      "evidence_text": "hmac.compare_digest",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "B-8",
+      "text": "The runbook restarts the service with systemctl --user restart tallybox and reads logs with journalctl --user -u tallybox.",
+      "evidence": "codebase/docs/RUNBOOK.md",
+      "evidence_file": "docs/RUNBOOK.md",
+      "evidence_text": "systemctl --user restart tallybox",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "B-9",
+      "text": "The test suite runs with python -m unittest discover -s tests.",
+      "evidence": "codebase/README.md",
+      "evidence_file": "README.md",
+      "evidence_text": "python -m unittest discover -s tests",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "B-10",
+      "text": "tallybox is released under the MIT licence and is version 0.4.2.",
+      "evidence": "codebase/README.md",
+      "evidence_file": "README.md",
+      "evidence_text": "0.4.2",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "B-11",
+      "text": "The ledger rotates when it passes 5 MiB and keeps three rotated files.",
+      "evidence": "codebase/tallybox/config.py",
+      "evidence_file": "tallybox/config.py",
+      "evidence_text": "ROTATE_BYTES = 5 * 1024 * 1024",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "B-12",
+      "text": "Log lines use the logger name tallybox.server and the level INFO by default.",
+      "evidence": "codebase/tallybox/server.py",
+      "evidence_file": "tallybox/server.py",
+      "evidence_text": "tallybox.server",
+      "status": "current",
+      "supersedes": null
+    }
+  ],
+  "questions": [
+    {
+      "id": "B-Q1",
+      "text": "Which TCP port does tallybox listen on by default?",
+      "gold": [
+        "B-1"
+      ],
+      "stale": [],
+      "answer": "Port 7421.",
+      "key_points": [
+        "7421"
+      ],
+      "current_value": "",
+      "stale_value": ""
+    },
+    {
+      "id": "B-Q2",
+      "text": "How many times does tallybox retry a failed request, and how long is the first backoff?",
+      "gold": [
+        "B-2",
+        "B-3"
+      ],
+      "stale": [],
+      "answer": "At most 4 attempts, with the first backoff 250 ms (doubling afterwards).",
+      "key_points": [
+        "4",
+        "250"
+      ],
+      "current_value": "",
+      "stale_value": ""
+    },
+    {
+      "id": "B-Q3",
+      "text": "What status code is returned for an oversized request body, and what is the size limit?",
+      "gold": [
+        "B-5"
+      ],
+      "stale": [],
+      "answer": "HTTP 413 for bodies over 64 KiB.",
+      "key_points": [
+        "413",
+        "64 KiB"
+      ],
+      "current_value": "",
+      "stale_value": ""
+    },
+    {
+      "id": "B-Q4",
+      "text": "Which header carries the client key, and how is it compared?",
+      "gold": [
+        "B-7"
+      ],
+      "stale": [],
+      "answer": "The X-Tally-Key header, compared in constant time (hmac.compare_digest).",
+      "key_points": [
+        "X-Tally-Key",
+        "constant time"
+      ],
+      "current_value": "",
+      "stale_value": ""
+    },
+    {
+      "id": "B-Q5",
+      "text": "Which commands restart the service and read its logs?",
+      "gold": [
+        "B-8"
+      ],
+      "stale": [],
+      "answer": "systemctl --user restart tallybox, and journalctl --user -u tallybox.",
+      "key_points": [
+        "systemctl --user restart tallybox",
+        "journalctl --user -u tallybox"
+      ],
+      "current_value": "",
+      "stale_value": ""
+    }
+  ]
+}

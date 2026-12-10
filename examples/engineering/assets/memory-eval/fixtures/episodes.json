@@ -1,0 +1,303 @@
+{
+  "schema": "memory-eval-fixture/1",
+  "situation": "episodes",
+  "title": "Recall across six episodes for one persistent agent",
+  "seed": 600,
+  "k": 3,
+  "scope": "agent/eval-episodes",
+  "floors": {
+    "precision_at_k": 0.5,
+    "judged_quality": 2.5
+  },
+  "facts": [
+    {
+      "id": "E1-1",
+      "episode": 1,
+      "text": "The user's preferred reporting day is Thursday, and weekly reports go to dara@bakehouse.example.",
+      "evidence": "episode:1",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "E1-2",
+      "episode": 1,
+      "text": "The bakery's walk-in freezer is labelled unit F7 and its safe range is minus 18 to minus 15 celsius.",
+      "evidence": "episode:1",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "E1-3",
+      "episode": 1,
+      "text": "Supplier Millrace Flour delivers on Tuesdays and Fridays before 06:00.",
+      "evidence": "episode:1",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "E1-4",
+      "episode": 1,
+      "text": "Invoices above 2400 euros need a second signature from Sam Okoye.",
+      "evidence": "episode:1",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "E2-1",
+      "episode": 2,
+      "text": "The sourdough starter is named Gertrude and is fed at 05:30 with a 1:2:2 ratio.",
+      "evidence": "episode:2",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "E2-2",
+      "episode": 2,
+      "text": "The oven schedule locks at 22:00 the evening before; changes after that go through the night baker Pim.",
+      "evidence": "episode:2",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "E2-3",
+      "episode": 2,
+      "text": "Sam Okoye is the finance controller and Pim Varga is the night baker.",
+      "evidence": "episode:2",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "E2-4",
+      "episode": 2,
+      "text": "The loyalty-card discount is 7 percent and never stacks with the weekend promotion.",
+      "evidence": "episode:2",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "E3-1",
+      "episode": 3,
+      "text": "Allergen labels are printed from the template named ALG-4 on the Zebra printer in the back office.",
+      "evidence": "episode:3",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "E3-2",
+      "episode": 3,
+      "text": "The back office printer queue is cleared every Monday morning at 08:15.",
+      "evidence": "episode:3",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "E3-3",
+      "episode": 3,
+      "text": "Crate counts are recorded in the sheet Crates-2026, tab inbound, column D.",
+      "evidence": "episode:3",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "E3-4",
+      "episode": 3,
+      "text": "Pastry orders over 40 units need 48 hours notice.",
+      "evidence": "episode:3",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "E4-1",
+      "episode": 4,
+      "text": "The delivery van is a white Peugeot Partner with licence plate KV-208-R.",
+      "evidence": "episode:4",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "E4-2",
+      "episode": 4,
+      "text": "Van maintenance is booked with Garage Duivel every third month, next in March.",
+      "evidence": "episode:4",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "E4-3",
+      "episode": 4,
+      "text": "The courier cut-off for same-day delivery is 13:30.",
+      "evidence": "episode:4",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "E4-4",
+      "episode": 4,
+      "text": "Customer Adaeze Lindqvist is allergic to sesame and orders every second Wednesday.",
+      "evidence": "episode:4",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "E5-1",
+      "episode": 5,
+      "text": "The temperature alarm for freezer F7 pages the on-call number 555-0143.",
+      "evidence": "episode:5",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "E5-2",
+      "episode": 5,
+      "text": "Quarterly stock-take happens on the last Sunday of the quarter.",
+      "evidence": "episode:5",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "E5-3",
+      "episode": 5,
+      "text": "The espresso machine descaling is due every 90 days; last done 3 November.",
+      "evidence": "episode:5",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "E5-4",
+      "episode": 5,
+      "text": "The shop opens at 07:00 on weekdays and 08:00 on weekends.",
+      "evidence": "episode:5",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "E6-1",
+      "episode": 6,
+      "text": "The user asked for the weekly report to use metric units and a grey colour theme.",
+      "evidence": "episode:6",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "E6-2",
+      "episode": 6,
+      "text": "Thursday reports are sent at 16:00 after the stock count is reconciled.",
+      "evidence": "episode:6",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "E6-3",
+      "episode": 6,
+      "text": "Gertrude the starter is kept in the fridge on Sundays when the shop is closed.",
+      "evidence": "episode:6",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "E6-4",
+      "episode": 6,
+      "text": "Freezer F8 is the spare unit and is kept empty with the power off.",
+      "evidence": "episode:6",
+      "status": "current",
+      "supersedes": null
+    }
+  ],
+  "questions": [
+    {
+      "id": "A-Q1",
+      "text": "Who must co-sign an invoice above 2400 euros, and what is that person's role?",
+      "gold": [
+        "E1-4",
+        "E2-3"
+      ],
+      "stale": [],
+      "answer": "Sam Okoye, the finance controller.",
+      "key_points": [
+        "Sam Okoye",
+        "finance controller"
+      ],
+      "current_value": "",
+      "stale_value": ""
+    },
+    {
+      "id": "A-Q2",
+      "text": "Which days does Millrace Flour deliver, and before what time?",
+      "gold": [
+        "E1-3"
+      ],
+      "stale": [],
+      "answer": "Tuesdays and Fridays, before 06:00.",
+      "key_points": [
+        "Tuesdays and Fridays",
+        "06:00"
+      ],
+      "current_value": "",
+      "stale_value": ""
+    },
+    {
+      "id": "A-Q3",
+      "text": "What is the safe temperature range of the walk-in freezer, and which number is paged by its alarm?",
+      "gold": [
+        "E1-2",
+        "E5-1"
+      ],
+      "stale": [],
+      "answer": "Minus 18 to minus 15 celsius (unit F7); the alarm pages 555-0143.",
+      "key_points": [
+        "minus 18 to minus 15",
+        "555-0143"
+      ],
+      "current_value": "",
+      "stale_value": ""
+    },
+    {
+      "id": "A-Q4",
+      "text": "At what time does the oven schedule lock, and who handles changes after that?",
+      "gold": [
+        "E2-2",
+        "E2-3"
+      ],
+      "stale": [],
+      "answer": "It locks at 22:00 the evening before; later changes go through the night baker Pim Varga.",
+      "key_points": [
+        "22:00",
+        "Pim"
+      ],
+      "current_value": "",
+      "stale_value": ""
+    },
+    {
+      "id": "A-Q5",
+      "text": "At what time and in what ratio is the sourdough starter fed?",
+      "gold": [
+        "E2-1"
+      ],
+      "stale": [],
+      "answer": "At 05:30, in a 1:2:2 ratio.",
+      "key_points": [
+        "05:30",
+        "1:2:2"
+      ],
+      "current_value": "",
+      "stale_value": ""
+    },
+    {
+      "id": "A-Q6",
+      "text": "On which day, at what time and to which address is the weekly report sent?",
+      "gold": [
+        "E1-1",
+        "E6-2"
+      ],
+      "stale": [],
+      "answer": "Thursdays at 16:00 to dara@bakehouse.example.",
+      "key_points": [
+        "Thursday",
+        "16:00",
+        "dara@bakehouse.example"
+      ],
+      "current_value": "",
+      "stale_value": ""
+    }
+  ]
+}
