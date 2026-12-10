@@ -13,9 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `http.errors.reset_timezone` accept an IANA zone or signed `HH:MM` offset.
   Dated reset statements use that clock, or an explicit text zone, across CLI,
   interactive and OpenAI-compatible execution. Unknown dated clocks wait 60
-  seconds before a fresh invocation; known instants use a one-second floor and
-  one-day ceiling. V353 warns for used profiles recognising dated resets without
-  a zone. The Z.AI dated messages in the Claude Code/OpenCode builtins declare
+  seconds before a fresh invocation, and so does a dated instant already past;
+  an instant still ahead waits at least one second and at most one day. V353
+  warns for used profiles recognising dated resets without a zone; it tests
+  five known message shapes, so a profile with its own dated pattern may get
+  no warning (the wait is still the bounded recheck). The Z.AI dated messages in the Claude Code/OpenCode builtins declare
   `+08:00`. Existing relative and wall-clock clamps retain their meaning.
 
 

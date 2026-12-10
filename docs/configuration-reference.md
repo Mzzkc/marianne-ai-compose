@@ -2279,15 +2279,23 @@ cli:
 
 The value is an IANA zone name (`UTC`, `Asia/Shanghai`) or a quoted signed
 `HH:MM` offset (hours 00–23, minutes 00–59). Invalid values fail profile loading.
-An explicit zone in the dated message takes precedence. An unknown explicit
-zone does not borrow the profile's zone. Relative durations and existing
-wall-clock forms keep their existing interpretation and clamps.
+A zone written straight after the dated time takes precedence: `Z`, `UTC`,
+`GMT`, a signed offset attached to the time (`+08:00`, `+0800`) or after a
+`UTC`/`GMT` prefix (`UTC+8`), or a tz database name, bare or in parentheses.
+A zone that cannot be resolved (`PST`, `IST`, an unknown name in parentheses)
+does not borrow the profile's zone: the time is not trusted and the short
+recheck applies. Other text after the time is ignored. Relative durations and
+existing wall-clock forms keep their existing interpretation and clamps.
 
-Known dated instants use UTC elapsed seconds, with a one-second floor and
-one-day ceiling. An ambiguous IANA local time chooses the earliest valid
-instant; a nonexistent local time triggers a short recheck. For parser API
-users, an aware `now` is preferred; a naive supplied `now` means UTC for dated
-forms. The host's timezone does not define the provider's clock.
+A dated instant still ahead waits that long in UTC elapsed seconds, at least
+one second and at most one day. A dated instant already past is not treated as
+known: it triggers the same short recheck as an unknown clock, because a past
+"reset time" usually means the clock was read wrong, and a one-second wait
+would retry a still-limited provider every second. An ambiguous IANA local
+time uses the earliest instant still ahead; a nonexistent local time triggers
+the short recheck. For parser API users, an aware `now` is preferred; a naive
+supplied `now` means UTC for dated forms. The host's timezone does not define
+the provider's clock.
 
 Omitted or `null` means **unknown**: an unzoned dated message waits 60 seconds,
 then the existing expiry/dispatch path invokes the route afresh. Another refusal
