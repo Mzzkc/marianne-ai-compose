@@ -399,6 +399,10 @@ class ToolsMapping(BaseModel):
         return result
 
 
+# A model row's reset_timezone may say its provider never states a dated reset.
+NO_DATED_RESETS = "none"
+
+
 class ModelCapacity(BaseModel):
     """Per-model metadata for cost tracking and context management.
 
@@ -471,6 +475,27 @@ class ModelCapacity(BaseModel):
             "and none for glm-4.7."
         ),
     )
+    reset_timezone: str | None = Field(
+        default=None,
+        description=(
+            "The clock this model's provider states dated reset times in (IANA "
+            "zone or signed HH:MM offset), replacing the profile's errors."
+            "reset_timezone when a sheet runs on this model. 'none' = this "
+            "model's provider never states a dated reset time, so validation "
+            "does not ask for a clock (an unexpected dated message still "
+            "rechecks after 60 seconds). Unset = the profile's clock applies. "
+            "Exists because one harness profile can run models from several "
+            "providers: claude-code runs Anthropic models and GLM models whose "
+            "provider states resets in UTC+8."
+        ),
+    )
+
+    @field_validator("reset_timezone")
+    @classmethod
+    def _validate_reset_timezone(cls, value: str | None) -> str | None:
+        if value is not None and value != NO_DATED_RESETS:
+            resolve_reset_timezone(value)
+        return value
 
 
 # --- CLI Sub-models ---
@@ -1541,6 +1566,29 @@ class InstrumentProfile(BaseModel):
         if self.kind == "http" and self.http is not None:
             return self.http.errors.reset_timezone
         return None
+
+    def _model_row(self, model: str | None) -> ModelCapacity | None:
+        name = model if model is not None else self.default_model
+        if name is None:
+            return None
+        return next((row for row in self.models if row.name == name), None)
+
+    def reset_timezone_for(self, model: str | None) -> str | None:
+        """The reset clock for a sheet running on ``model``.
+
+        A model row with its own zone wins; a row that states ``none`` has no
+        clock; otherwise the profile's clock. ``None`` means the profile's
+        default model.
+        """
+        row = self._model_row(model)
+        if row is not None and row.reset_timezone is not None:
+            return None if row.reset_timezone == NO_DATED_RESETS else row.reset_timezone
+        return self.reset_timezone
+
+    def model_states_no_dated_resets(self, model: str | None) -> bool:
+        """True when ``model``'s row says its provider never states a dated reset."""
+        row = self._model_row(model)
+        return row is not None and row.reset_timezone == NO_DATED_RESETS
 
     def tools_refusal(
         self, tools: list[str], *, interactive: bool = False,

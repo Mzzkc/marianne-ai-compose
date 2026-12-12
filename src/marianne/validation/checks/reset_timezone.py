@@ -1,4 +1,4 @@
-"""V353: a selected profile recognises a dated reset but declares no clock.
+"""V353: a sheet's model recognises a dated reset but has no clock.
 
 Regex intent is undecidable in general. Probe supported unzoned dated-reset
 wordings against their reset-clause-free controls. Generic quota patterns and
@@ -28,8 +28,13 @@ _DATED_WITNESSES = (
 )
 
 
-def _recognises_unzoned_date(profile: InstrumentProfile) -> bool:
-    if profile.reset_timezone is not None:
+def _recognises_unzoned_date(profile: InstrumentProfile, model: str | None = None) -> bool:
+    """True when ``profile`` can read a dated reset but has no clock for ``model``.
+
+    The clock is the model's when its row declares one, else the profile's.
+    ``model`` None is the profile's default model.
+    """
+    if profile.reset_timezone_for(model) is not None or profile.model_states_no_dated_resets(model):
         return False
     patterns: list[str] = []
     if profile.kind == "cli" and profile.cli is not None:
@@ -79,19 +84,25 @@ class ResetTimezoneCheck:
             )
         except Exception:  # noqa: BLE001 — unbuildable scores belong to other checks
             return []
-        names = {
-            name
-            for sheet in sheets
-            for name in (
-                sheet.instrument_name,
-                *sheet.instrument_fallbacks,
+        # Each chain entry runs one model; the clock may differ per model.
+        routes: set[tuple[str, str | None]] = set()
+        for sheet in sheets:
+            entries = [(sheet.instrument_name, sheet.instrument_config)]
+            entries += list(
+                zip(sheet.instrument_fallbacks, sheet.instrument_fallback_configs, strict=False)
             )
-        }
+            for name, entry_config in entries:
+                model = (entry_config or {}).get("model")
+                routes.add((name, str(model) if model else None))
         issues = []
-        for name in sorted(names):
+        warned: set[str] = set()
+        for name, model in sorted(routes, key=lambda r: (r[0], r[1] or "")):
             profile = ctx.profiles.get(name)
-            if profile is None or not _recognises_unzoned_date(profile):
+            if name in warned or profile is None or not _recognises_unzoned_date(profile, model):
                 continue
+            warned.add(name)
+            running = model or profile.default_model
+            on_model = f" for model '{running}'" if running else ""
             key = f"{profile.kind if profile.kind == 'http' else 'cli'}.errors.reset_timezone"
             issues.append(
                 ValidationIssue(
@@ -99,11 +110,16 @@ class ResetTimezoneCheck:
                     severity=self.severity,
                     message=(
                         f"Instrument '{name}' recognises dated reset times but declares no "
-                        "provider timezone; unzoned dates trigger a 60-second wait and recheck."
+                        f"provider timezone{on_model}; unzoned dates trigger a 60-second "
+                        "wait and recheck."
                     ),
                     line=find_line_in_yaml(raw_yaml, "instrument"),
                     context=name,
-                    suggestion=f"Set {key} to the provider's IANA zone or signed HH:MM offset.",
+                    suggestion=(
+                        f"Set reset_timezone on the model's entry in the profile's models, or "
+                        f"{key} for every model, to the provider's IANA zone or signed HH:MM "
+                        "offset."
+                    ),
                 )
             )
         return issues

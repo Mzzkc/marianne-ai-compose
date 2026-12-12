@@ -684,8 +684,11 @@ class OpenAICompatibleBackend(HttpxClientMixin, Backend):
             wait_seconds = self._error_classifier.extract_rate_limit_wait(
                 body_text,
                 # Direct API users may have no loaded profile: its clock is unknown.
+                # The clock is the attempt's model's, not the pooled default's.
                 reset_timezone=(
-                    self._loaded_profile.reset_timezone if self._loaded_profile else None
+                    self._loaded_profile.reset_timezone_for(requested_model)
+                    if self._loaded_profile
+                    else None
                 ),
             )
 

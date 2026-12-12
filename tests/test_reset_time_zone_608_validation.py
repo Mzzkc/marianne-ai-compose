@@ -166,3 +166,63 @@ def test_warning_uses_winning_profile_not_shadowed_builtin(tmp_path):
     (upper / "clock.yaml").write_text(yaml.safe_dump(profile().model_dump(mode="json")))
     profiles = InstrumentProfileLoader.load_directories([base, upper])
     assert len(check(tmp_path, profiles)) == 1
+
+
+# --- Per model (#608, owner: "this exposes a potential inflexibility in the profiles") ---
+
+
+def models_profile(name="clock", zone=None, models=(), default_model=None):
+    data = profile(name=name, zone=zone).model_dump(mode="json")
+    data["models"] = [
+        {"name": m, "context_window": 1000, "cost_per_1k_input": 0, "cost_per_1k_output": 0,
+         **({"reset_timezone": z} if z else {})}
+        for m, z in models
+    ]
+    data["default_model"] = default_model
+    return InstrumentProfile.model_validate(data)
+
+
+def test_a_model_with_its_own_clock_does_not_warn(tmp_path):
+    p = models_profile(models=[("glm", "+08:00"), ("other", None)], default_model="glm")
+    assert check(tmp_path, {"clock": p}) == []
+
+
+def test_the_model_the_sheet_runs_decides_not_the_profile(tmp_path):
+    p = models_profile(models=[("glm", "+08:00"), ("other", None)], default_model="glm")
+    issues = check(tmp_path, {"clock": p}, instrument_config={"model": "other"})
+    assert [i.check_id for i in issues] == ["V353"]
+    assert "other" in issues[0].message
+
+
+def test_no_model_named_and_no_default_uses_the_profile_clock(tmp_path):
+    # The harness picks its own model; only the profile's clock can apply.
+    p = models_profile(models=[("glm", "+08:00")], default_model=None)
+    assert [i.check_id for i in check(tmp_path, {"clock": p})] == ["V353"]
+    p = models_profile(zone="UTC", models=[("glm", "+08:00")], default_model=None)
+    assert check(tmp_path, {"clock": p}) == []
+
+
+def test_two_models_on_one_profile_are_judged_separately(tmp_path):
+    p = models_profile(models=[("glm", "+08:00"), ("other", None)], default_model="glm")
+    q = models_profile(name="clock2", models=[("glm", "+08:00"), ("other", None)],
+                       default_model="glm")
+    issues = check(
+        tmp_path, {"clock": p, "clock2": q},
+        instruments={"a": {"profile": "clock", "config": {"model": "glm"}},
+                     "b": {"profile": "clock2", "config": {"model": "other"}}},
+        instrument="a", instrument_fallbacks=["b"],
+    )
+    assert [(i.check_id, i.context) for i in issues] == [("V353", "clock2")]
+
+
+def test_a_model_that_states_no_dated_resets_does_not_warn(tmp_path):
+    p = models_profile(models=[("glm", "+08:00"), ("claude", "none")], default_model="glm")
+    assert check(tmp_path, {"clock": p}, instrument_config={"model": "claude"}) == []
+
+
+def test_an_undeclared_model_still_warns_beside_one_that_states_none(tmp_path):
+    p = models_profile(models=[("claude", "none"), ("new", None)], default_model="claude")
+    issues = check(tmp_path, {"clock": p}, instrument_config={"model": "new"})
+    assert [i.check_id for i in issues] == ["V353"]
+    assert "'new'" in issues[0].message
+

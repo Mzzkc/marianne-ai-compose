@@ -55,6 +55,7 @@ models:
     cost_per_1k_cache_write: 0.005
     max_output_tokens: 128000
     max_concurrent: 4
+    reset_timezone: none  # Anthropic states wall-clock resets, never a dated one (GH #608)
   # Sonnet 5.5: current balanced tier. Adaptive thinking cannot be disabled.
   - name: claude-sonnet-5-5
     context_window: 1000000
@@ -62,6 +63,7 @@ models:
     cost_per_1k_output: 0.01
     max_output_tokens: 128000
     max_concurrent: 6
+    reset_timezone: none  # Anthropic states wall-clock resets, never a dated one (GH #608)
   # Haiku 5.5: current light tier. Same 1M window; prompts over 100K tokens
   # bill at higher rates ($0.50/$2.50 per MTok), not modelled here.
   - name: claude-haiku-5-5
@@ -70,6 +72,7 @@ models:
     cost_per_1k_output: 0.0005
     max_output_tokens: 128000
     max_concurrent: 8
+    reset_timezone: none  # Anthropic states wall-clock resets, never a dated one (GH #608)
   # Fable 5.2 (released 2026-11-09): flagship tier, adaptive always-on
   # thinking (default effort high). Listing it here is a profile fact, not a
   # casting decision: whether a subagent or an Anthropic score seat may use
@@ -80,6 +83,7 @@ models:
     cost_per_1k_output: 0.04
     max_output_tokens: 128000
     max_concurrent: 4
+    reset_timezone: none  # Anthropic states wall-clock resets, never a dated one (GH #608)
 
   # ── Gateway-routed models (Anthropic-compatible Claude Code gateway) ──
   # GLM 5.4 (Z.AI, released 2026-11-23): live-probed 2026-11-25 through an
@@ -90,12 +94,14 @@ models:
     cost_per_1k_output: 0.0
     max_output_tokens: 131072
     max_concurrent: 4
+    reset_timezone: "+08:00"  # Z.AI states dated resets in UTC+8 (GH #608)
   - name: "glm-5.3[1m]"
     context_window: 1000000
     cost_per_1k_input: 0.0
     cost_per_1k_output: 0.0
     max_output_tokens: 131072
     max_concurrent: 4
+    reset_timezone: "+08:00"  # Z.AI states dated resets in UTC+8 (GH #608)
   # GLM 5.3 and 5.3-flash without the [1m] suffix (probed live 2026-11-25): the middle and
   # light tiers in the GLM-first class chains.
   - name: "glm-5.3"
@@ -104,24 +110,28 @@ models:
     cost_per_1k_output: 0.0
     max_output_tokens: 131072
     max_concurrent: 4
+    reset_timezone: "+08:00"  # Z.AI states dated resets in UTC+8 (GH #608)
   - name: glm-5.3-flash
     context_window: 1000000
     cost_per_1k_input: 0.0
     cost_per_1k_output: 0.0
     max_output_tokens: 65536
     max_concurrent: 6
+    reset_timezone: "+08:00"  # Z.AI states dated resets in UTC+8 (GH #608)
   - name: glm-5-Turbo
     context_window: 1000000
     cost_per_1k_input: 0.0
     cost_per_1k_output: 0.0
     max_output_tokens: 65536
     max_concurrent: 6
+    reset_timezone: "+08:00"  # Z.AI states dated resets in UTC+8 (GH #608)
   - name: glm-4.7
     context_window: 200000
     cost_per_1k_input: 0.0
     cost_per_1k_output: 0.0
     max_output_tokens: 65536
     max_concurrent: 8
+    reset_timezone: "+08:00"  # Z.AI states dated resets in UTC+8 (GH #608)
 
   # ── Claude 5 family (superseded by 5.5; still served, so kept) ──
   # Fable 5.1 (superseded by Fable 5.2): flagship tier — adaptive always-on thinking (default effort
@@ -134,6 +144,7 @@ models:
     cost_per_1k_cache_write: 0.0125
     max_output_tokens: 128000
     max_concurrent: 4
+    reset_timezone: none  # Anthropic states wall-clock resets, never a dated one (GH #608)
   - name: claude-opus-5
     context_window: 1000000
     cost_per_1k_input: 0.005
@@ -142,6 +153,7 @@ models:
     cost_per_1k_cache_write: 0.00625
     max_output_tokens: 128000
     max_concurrent: 4
+    reset_timezone: none  # Anthropic states wall-clock resets, never a dated one (GH #608)
   # Sonnet 5: native 1M window; the [1m] suffix is not required.
   - name: claude-sonnet-5
     context_window: 1000000
@@ -151,6 +163,7 @@ models:
     cost_per_1k_cache_write: 0.0025
     max_output_tokens: 128000
     max_concurrent: 6
+    reset_timezone: none  # Anthropic states wall-clock resets, never a dated one (GH #608)
 
   # ── Sonnet tier (mid-range: fast, capable, cost-effective) ──
   - name: claude-sonnet-4-20250514
@@ -159,6 +172,7 @@ models:
     cost_per_1k_output: 0.015
     max_output_tokens: 64000
     max_concurrent: 6
+    reset_timezone: none  # Anthropic states wall-clock resets, never a dated one (GH #608)
   - name: claude-sonnet-4-5-20250929
     context_window: 200000
     cost_per_1k_input: 0.003
@@ -167,6 +181,7 @@ models:
     cost_per_1k_cache_write: 0.00375
     max_output_tokens: 64000
     max_concurrent: 6
+    reset_timezone: none  # Anthropic states wall-clock resets, never a dated one (GH #608)
   - name: claude-sonnet-4-6
     context_window: 200000
     cost_per_1k_input: 0.003
@@ -175,6 +190,7 @@ models:
     cost_per_1k_cache_write: 0.00375
     max_output_tokens: 64000
     max_concurrent: 6
+    reset_timezone: none  # Anthropic states wall-clock resets, never a dated one (GH #608)
   - name: "claude-sonnet-4-6[1m]"
     context_window: 1000000
     cost_per_1k_input: 0.003
@@ -183,6 +199,7 @@ models:
     cost_per_1k_cache_write: 0.00375
     max_output_tokens: 64000
     max_concurrent: 6
+    reset_timezone: none  # Anthropic states wall-clock resets, never a dated one (GH #608)
 
   # ── Opus tier (premium: deep reasoning, largest context) ──
   - name: claude-opus-4-20250514
@@ -191,6 +208,7 @@ models:
     cost_per_1k_output: 0.075
     max_output_tokens: 32000
     max_concurrent: 4
+    reset_timezone: none  # Anthropic states wall-clock resets, never a dated one (GH #608)
   - name: claude-opus-4-6
     context_window: 200000
     cost_per_1k_input: 0.005
@@ -199,6 +217,7 @@ models:
     cost_per_1k_cache_write: 0.00625
     max_output_tokens: 32000
     max_concurrent: 4
+    reset_timezone: none  # Anthropic states wall-clock resets, never a dated one (GH #608)
   - name: "claude-opus-4-6[1m]"
     context_window: 1000000
     cost_per_1k_input: 0.005
@@ -207,6 +226,7 @@ models:
     cost_per_1k_cache_write: 0.00625
     max_output_tokens: 32000
     max_concurrent: 4
+    reset_timezone: none  # Anthropic states wall-clock resets, never a dated one (GH #608)
 
   # ── Haiku tier (lightweight: fast, cheap, high concurrency) ──
   - name: claude-haiku-4-5-20251001
@@ -217,6 +237,7 @@ models:
     cost_per_1k_cache_write: 0.00125
     max_output_tokens: 64000
     max_concurrent: 8
+    reset_timezone: none  # Anthropic states wall-clock resets, never a dated one (GH #608)
 
 # Per-sheet reasoning effort (GH #535): instrument_config.effort in Marianne's
 # vocabulary maps to Claude Code's `--effort` levels, as printed by
@@ -411,8 +432,6 @@ cli:
     # Rate limit patterns — anchored to error contexts to avoid false
     # positives from incidental mentions in result output (F-497).
     # On successful exits, only stderr is scanned (guard in backend code).
-    # Z.AI coding-plan dated reset messages use UTC+8 (GH #608).
-    reset_timezone: "+08:00"
     rate_limit_patterns:
       - "rate.?limit"
       - "(?:error|status|code)[^\\w]*429"

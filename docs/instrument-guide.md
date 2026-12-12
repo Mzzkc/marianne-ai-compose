@@ -1342,21 +1342,39 @@ profile without them reports 0 and the share is unknown, not zero.
 
 ### Provider reset clock (`reset_timezone`, GH #608)
 
-Instrument profiles declare the clock used by unzoned **dated** reset messages
-such as `Your limit will reset at 2026-12-09 07:34:25`. Set
-`cli.errors.reset_timezone` beside `rate_limit_patterns`, or
-`http.errors.reset_timezone` for an OpenAI-compatible profile:
+A provider states a **dated** reset time in its own clock, such as
+`Your limit will reset at 2026-12-09 07:34:25` (Z.AI, UTC+8). The clock belongs
+to the provider, so it is declared on the **model**: one harness profile can run
+models from several providers (`claude-code` runs Anthropic models and, through
+a compatible endpoint, GLM models). Set `reset_timezone` on the model's entry in
+`models`:
 
 ```yaml
-cli:
-  errors:
-    reset_timezone: "+08:00"  # or Asia/Shanghai
-    rate_limit_patterns:
-      - "Your limit will reset at"
+models:
+  - name: "glm-5.4[1m]"
+    context_window: 1000000
+    cost_per_1k_input: 0.0
+    cost_per_1k_output: 0.0
+    reset_timezone: "+08:00"  # Z.AI states dated resets in UTC+8
+  - name: claude-opus-5-5
+    context_window: 1000000
+    cost_per_1k_input: 0.0
+    cost_per_1k_output: 0.0
+    reset_timezone: none      # Anthropic states wall-clock resets, never dated
 ```
 
-The value is an IANA zone name (`UTC`, `Asia/Shanghai`) or a quoted signed
-`HH:MM` offset (hours 00–23, minutes 00–59). Invalid values fail profile loading.
+A model entry's value is an IANA zone name (`UTC`, `Asia/Shanghai`), a quoted
+signed `HH:MM` offset (hours 00–23, minutes 00–59), or `none`: this model's
+provider never states a dated reset, so validation does not ask for a clock (an
+unexpected dated message still waits 60 seconds and rechecks). Any other value
+fails profile loading.
+
+`cli.errors.reset_timezone` (or `http.errors.reset_timezone`) on the profile is
+the default for every model whose entry declares nothing. Use it for a profile
+that only ever reaches one provider. A sheet's model is the model the attempt
+runs on, including a fallback's own model and a per-sheet `instrument_config`
+model; with none named, the profile's `default_model`.
+
 A zone written straight after the dated time takes precedence: `Z`, `UTC`,
 `GMT`, a signed offset attached to the time (`+08:00`, `+0800`) or after a
 `UTC`/`GMT` prefix (`UTC+8`), or a tz database name, bare or in parentheses.
@@ -1375,20 +1393,26 @@ the short recheck. For parser API users, an aware `now` is preferred; a naive
 supplied `now` means UTC for dated forms. The host's timezone does not define
 the provider's clock.
 
-Omitted or `null` means **unknown**: an unzoned dated message waits 60 seconds,
-then the existing expiry/dispatch path invokes the route afresh. Another refusal
-schedules another bounded wait. This is the existing retry mechanism, not a
-single-probe ramp or quota backoff policy. `mzt validate` emits WARNING V353 for
-used primary/fallback profiles whose patterns recognise supported unzoned dated
-reset wording but have no zone, including interactive screen patterns. Generic
-rate-limit patterns and explicit-text-zone-only patterns do not warn. This
-heuristic cannot infer every possible regex's intent; unused installed profiles
-are outside this score validation surface.
+No clock on the model and none on the profile means **unknown**: an unzoned
+dated message waits 60 seconds, then the existing expiry/dispatch path invokes
+the route afresh. Another refusal schedules another bounded wait. This is the
+existing retry mechanism, not a single-probe ramp or quota backoff policy.
 
-The shipped `claude-code` and `opencode` profiles declare `"+08:00"` for the
-Z.AI coding-plan dated refusal evidenced in issue #608. This does not infer a
-provider from a model name. Override or clear the setting in a profile serving a
-different clock; other builtins remain unset. Whole-file profile shadowing can
-hide a builtin's zone. `extends` inherits it, and explicit `null` clears it.
-This is a profile setting; score-level `rate_limit:` keys remain separate and
-reserved where documented.
+`mzt validate` emits WARNING V353 for each primary or fallback a score uses
+whose profile's patterns recognise supported unzoned dated reset wording
+(including interactive screen patterns) while the model that entry runs has no
+clock and does not state `none`. The warning names the model. Generic rate-limit
+patterns and explicit-text-zone-only patterns do not warn. The check probes five
+known message shapes, so a profile with its own dated pattern may get no
+warning; the runtime still rechecks after 60 seconds.
+
+The shipped profiles: in `claude-code`, the six Z.AI GLM models declare
+`"+08:00"` and every Claude model declares `none`; in `opencode`, the four
+`zai-coding-plan/` models declare `"+08:00"`. Neither profile sets a profile-wide
+clock. The other `opencode` models (OpenCode-hosted and OpenRouter free tiers)
+declare nothing, because no limit message from those hosts has been captured,
+so V353 still asks about them. `claude-code`'s `default_model` is unset (the
+harness picks), so a score that names no model gets V353 until it names one.
+Whole-file profile shadowing replaces a builtin's model list; `extends` merges
+it. Score-level `rate_limit:` keys remain separate and reserved where
+documented.

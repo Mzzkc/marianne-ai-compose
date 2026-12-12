@@ -742,7 +742,7 @@ class InteractiveCliBackend(WorkspaceMcpConfigMixin, Backend):
         )
         rate_limit_wait_seconds = (
             _ERROR_CLASSIFIER.extract_rate_limit_wait(
-                screen, reset_timezone=self._profile.reset_timezone,
+                screen, reset_timezone=self._profile.reset_timezone_for(self._model),
             )
             if rate_limited else None
         )
@@ -767,7 +767,7 @@ class InteractiveCliBackend(WorkspaceMcpConfigMixin, Backend):
             if rate_limited and rate_limit_wait_seconds is None:
                 rate_limit_wait_seconds = (
                     _ERROR_CLASSIFIER.extract_rate_limit_wait(
-                        screen, reset_timezone=self._profile.reset_timezone,
+                        screen, reset_timezone=self._profile.reset_timezone_for(self._model),
                     )
                 )
             if not rate_limited and self._scan_final_screen(

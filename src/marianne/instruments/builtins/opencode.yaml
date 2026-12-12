@@ -72,6 +72,7 @@ models:
     cost_per_1k_output: 0.0
     max_output_tokens: 131072
     max_concurrent: 4
+    reset_timezone: "+08:00"  # Z.AI states dated resets in UTC+8 (GH #608)
   - name: "zai-coding-plan/glm-5.3"
     effort_levels: {minimal: low, low: low, high: high, max: max}
     context_window: 1000000
@@ -79,6 +80,7 @@ models:
     cost_per_1k_output: 0.0
     max_output_tokens: 131072
     max_concurrent: 4
+    reset_timezone: "+08:00"  # Z.AI states dated resets in UTC+8 (GH #608)
   - name: "zai-coding-plan/glm-5.3-flash"
     effort_levels: {minimal: low, low: low, high: high, max: max}
     context_window: 1000000
@@ -86,6 +88,7 @@ models:
     cost_per_1k_output: 0.0
     max_output_tokens: 65536
     max_concurrent: 6
+    reset_timezone: "+08:00"  # Z.AI states dated resets in UTC+8 (GH #608)
   - name: "zai-coding-plan/glm-5.3-highspeed"
     effort_levels: {minimal: low, low: low, high: high, max: max}
     context_window: 1000000
@@ -93,6 +96,7 @@ models:
     cost_per_1k_output: 0.0
     max_output_tokens: 65536
     max_concurrent: 6
+    reset_timezone: "+08:00"  # Z.AI states dated resets in UTC+8 (GH #608)
 
   # ═══════════════════════════════════════════════════════════════════
   # Free tier — $0 per token. No SLA; shared upstream quota. Limits and
@@ -227,8 +231,6 @@ cli:
     aggregate_tokens: false
   errors:
     success_exit_codes: [0]
-    # Z.AI coding-plan dated reset messages use UTC+8 (GH #608).
-    reset_timezone: "+08:00"
     rate_limit_patterns:
       - "rate.?limit"
       - "(?:error|status|code)[^\\w]*429"

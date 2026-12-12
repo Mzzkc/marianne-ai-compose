@@ -1408,7 +1408,7 @@ class PluginCliBackend(WorkspaceMcpConfigMixin, Backend):
         """
         return _WAIT_CLASSIFIER.extract_rate_limit_wait(
             self._rate_limit_scan_text(stdout, stderr),
-            reset_timezone=self._profile.reset_timezone,
+            reset_timezone=self._profile.reset_timezone_for(self._model),
         )
 
     def _check_rate_limit(

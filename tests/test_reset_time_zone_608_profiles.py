@@ -39,10 +39,12 @@ def test_unknown_is_explicit_null_and_roundtrips():
 
 
 def test_shipped_zai_dated_messages_have_evidenced_zone():
+    # The evidenced UTC+8 clock is on the Z.AI-served models, not on the shared
+    # profiles that also run other providers' models (owner, 12 Dec 2026).
     builtins = Path(__file__).resolve().parents[1] / "src/marianne/instruments/builtins"
     profiles = InstrumentProfileLoader.load_directory(builtins)
-    assert profiles["claude-code"].reset_timezone == "+08:00"
-    assert profiles["opencode"].reset_timezone == "+08:00"
+    assert profiles["claude-code"].reset_timezone_for("glm-5.4[1m]") == "+08:00"
+    assert profiles["opencode"].reset_timezone_for("zai-coding-plan/glm-5.4") == "+08:00"
     assert profiles["ollama"].reset_timezone is None
 
 
