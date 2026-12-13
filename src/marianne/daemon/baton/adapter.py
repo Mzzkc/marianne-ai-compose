@@ -175,6 +175,19 @@ _KILL_GRACE_SECONDS = 2.0
 _INBOX_WARN_SIZE = 512
 _INBOX_WARN_INTERVAL = 30.0  # seconds between repeated high-water warnings
 
+# GH #624: one event handler that raises must not end the event loop. Each
+# failure is logged at error with its traceback. A handler that fails the SAME
+# way repeatedly is not retried in a hot loop: after MORE than this many
+# consecutive failures of one event type, further events of that type are
+# logged at warning (with the running count) and not passed to the handler —
+# so a handler is invoked at most (threshold + 1) times in a row. The (threshold
+# + 1)th invocation is its chance to recover. A different event type is still
+# handled. Only a SUCCESS of the failing event type clears its bound — a
+# success of another type does not, or an inbox alternating the two would
+# invoke the broken handler on every occurrence. Counted, not timed, so the
+# bound is deterministic.
+_HANDLER_FAILURE_SKIP_THRESHOLD = 8
+
 
 @dataclass
 class ProcessGroupCleanupResult:
@@ -828,6 +841,13 @@ class BatonAdapter:
         # per-sheet StaleCheck for genuinely-stuck sheets.
         self._shutdown_event = asyncio.Event()
 
+        # GH #624: per-event handler fault accounting (see
+        # _HANDLER_FAILURE_SKIP_THRESHOLD) and the reason the loop ended
+        # without a shutdown request, if it ever does.
+        self._consecutive_handler_failures = 0
+        self._last_failed_event_type: str | None = None
+        self._loop_fault: str | None = None
+
     @property
     def baton(self) -> BatonCore:
         """The underlying BatonCore instance."""
@@ -842,6 +862,17 @@ class BatonAdapter:
     def is_running(self) -> bool:
         """Whether the baton's event loop is running."""
         return self._running
+
+    @property
+    def loop_fault(self) -> str | None:
+        """Why the event loop ended without a shutdown request, or ``None``.
+
+        ``None`` while the loop is healthy, has not started, or stopped because
+        a shutdown was requested. Otherwise a one-line reason naming the
+        exception that ended it. The manager and the health check read this
+        property rather than recomputing liveness from the task handle.
+        """
+        return self._loop_fault
 
     def set_backend_pool(self, pool: BackendPool) -> None:
         """Inject the BackendPool for backend acquisition.
@@ -5614,6 +5645,65 @@ class BatonAdapter:
             event_generation=job.event_generation,
         ))
 
+    async def _handle_one_event(self, event: Any) -> bool:
+        """Handle ONE inbox event: its handler, then its event-specific mirror.
+
+        GH #624. This is the only part of a loop iteration the per-event guard
+        covers. Returns ``True`` if the event was handled and ``False`` if it
+        was skipped because its handler has failed the same way more than
+        ``_HANDLER_FAILURE_SKIP_THRESHOLD`` times running: the event is then
+        logged at warning with the running count and dropped, so a
+        deterministic handler fault cannot spin the loop. Other event types
+        are unaffected. Only a success of the FAILING event type clears its
+        bound; a success of another type does not.
+        """
+        event_type = type(event).__name__
+        # Strictly greater: the (threshold + 1)th event of the failing type is
+        # still invoked. That one is the handler's chance to recover — with
+        # `>=` the type would be silenced at the bound and could never earn
+        # the reset, so "a success clears the bound" would be unreachable.
+        if (
+            self._consecutive_handler_failures > _HANDLER_FAILURE_SKIP_THRESHOLD
+            and event_type == self._last_failed_event_type
+        ):
+            self._consecutive_handler_failures += 1
+            _logger.warning(
+                "adapter.event_handler_skipped",
+                event_type=event_type,
+                consecutive_failures=self._consecutive_handler_failures,
+            )
+            return False
+
+        # StaleCheck has its own handler: dead-task → synthetic STALE;
+        # alive-but-idle → cancel (idle detection, #349/#350); alive +
+        # busy/disabled → reschedule.
+        if isinstance(event, StaleCheck):
+            await self._handle_stale_check(event)
+        elif isinstance(event, FermataCheck):
+            # #361: poll for a composer's resolution marker on a paused
+            # (FERMATA) sheet — its own handler, not the baton's.
+            await self._handle_fermata_check(event)
+        else:
+            if (
+                isinstance(event, SheetAttemptResult)
+                and self._baton._event_generation_is_current(
+                    event.job_id,
+                    event.event_generation,
+                    event_type=type(event).__name__,
+                )
+            ):
+                await self._route_a2a_requests(event)
+            await self._baton.handle_event(event)
+            await self._record_pass_on_event(event)
+
+        # #206: mirror instrument rate limits to the daemon-level
+        # coordinator AFTER the baton has applied its own state
+        # (WAITING transitions, expiry timer). The baton remains the
+        # sole dispatch authority; this is observability write-through.
+        if isinstance(event, RateLimitHit):
+            await self._report_rate_limit_cross_job(event)
+        return True
+
     async def run(self) -> None:
         """Run the baton's event loop with dispatch integration.
 
@@ -5621,9 +5711,20 @@ class BatonAdapter:
         ready sheets, and publishes events to the EventBus.
 
         Runs until the baton receives a ShutdownRequested event.
+
+        GH #624: an exception raised while ONE event is handled is logged at
+        error with its traceback and the event type, and the loop goes on to
+        the next event. If the loop still ends without a shutdown request —
+        a fault in the per-event cycle is not covered by that guard —
+        ``loop_fault`` says why, and nothing restarts it: a crashed loop stays
+        crashed and visible until an operator restarts the conductor.
         """
         from marianne.daemon.baton.dispatch import dispatch_ready
 
+        # A fresh run() starts healthy; a previous fault does not carry over.
+        self._loop_fault = None
+        self._consecutive_handler_failures = 0
+        self._last_failed_event_type = None
         self._running = True
         _logger.info("adapter.started")
 
@@ -5690,34 +5791,40 @@ class BatonAdapter:
                 )
                 self._maybe_warn_inbox_depth(qsize, type(event).__name__)
 
-                # StaleCheck has its own handler: dead-task → synthetic STALE;
-                # alive-but-idle → cancel (idle detection, #349/#350); alive +
-                # busy/disabled → reschedule.
-                if isinstance(event, StaleCheck):
-                    await self._handle_stale_check(event)
-                elif isinstance(event, FermataCheck):
-                    # #361: poll for a composer's resolution marker on a paused
-                    # (FERMATA) sheet — its own handler, not the baton's.
-                    await self._handle_fermata_check(event)
+                # GH #624: the HANDLER of this one event is guarded; the
+                # per-event cycle below it always runs (see _handle_one_event).
+                # An exception here used to leave the whole loop: every job
+                # was cancelled, nothing dispatched again, and the conductor
+                # kept reporting Ready.
+                try:
+                    handled = await self._handle_one_event(event)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    # Logged EVERY time, whatever the count: visibility is
+                    # never traded for quiet. The event is dropped, not
+                    # replayed — its handler just failed on it, and replaying
+                    # would risk applying its state change twice.
+                    self._consecutive_handler_failures += 1
+                    self._last_failed_event_type = type(event).__name__
+                    _logger.error(
+                        "adapter.event_handler_failed",
+                        event_type=self._last_failed_event_type,
+                        dropped=True,
+                        consecutive_failures=self._consecutive_handler_failures,
+                        exc_info=True,
+                    )
                 else:
-                    if (
-                        isinstance(event, SheetAttemptResult)
-                        and self._baton._event_generation_is_current(
-                            event.job_id,
-                            event.event_generation,
-                            event_type=type(event).__name__,
-                        )
-                    ):
-                        await self._route_a2a_requests(event)
-                    await self._baton.handle_event(event)
-                    await self._record_pass_on_event(event)
-
-                # #206: mirror instrument rate limits to the daemon-level
-                # coordinator AFTER the baton has applied its own state
-                # (WAITING transitions, expiry timer). The baton remains the
-                # sole dispatch authority; this is observability write-through.
-                if isinstance(event, RateLimitHit):
-                    await self._report_rate_limit_cross_job(event)
+                    if handled and type(event).__name__ == self._last_failed_event_type:
+                        # Only a SUCCESS OF THE FAILING TYPE clears its own
+                        # bound: it is evidence that this handler recovered.
+                        # A success of some other event type says nothing about
+                        # this one — if it cleared the bound, an inbox
+                        # alternating the two would invoke the broken handler
+                        # on every occurrence, forever. A skipped event is no
+                        # success either, and leaves the count climbing.
+                        self._consecutive_handler_failures = 0
+                        self._last_failed_event_type = None
 
                 # #361: start/stop FERMATA marker polling to match status —
                 # arms newly-FERMATA sheets (fresh exhaustion OR restart-recovered)
@@ -5776,6 +5883,24 @@ class BatonAdapter:
         except asyncio.CancelledError:
             _logger.info("adapter.cancelled")
             raise
+        except Exception as exc:
+            # GH #624: the loop ended WITHOUT a shutdown request. Nothing here
+            # restarts it — a restart would re-run the initial dispatch and
+            # re-arm flow tasks (new lifecycle surface), and would mask a
+            # deterministic fault by retrying it forever. The loop stays
+            # down, says why, and the manager and health check read
+            # ``loop_fault`` so the conductor stops reporting Ready.
+            self._loop_fault = (
+                f"the baton event loop stopped without a shutdown request "
+                f"({type(exc).__name__}: {exc})"
+            )
+            _logger.error(
+                "adapter.loop_ended_unexpectedly",
+                reason=self._loop_fault,
+                consecutive_handler_failures=self._consecutive_handler_failures,
+                exc_info=True,
+            )
+            raise
         finally:
             for task in self._flow_action_tasks.values():
                 task.cancel()
@@ -5790,10 +5915,23 @@ class BatonAdapter:
             timer_task.cancel()
             await self._timer_wheel.shutdown()
             self._running = False
+            # Every exit passes here, so liveness is settled from the one fact
+            # that defines it — was a shutdown REQUESTED? — not from which
+            # exception happened to be caught above. ``_shutting_down`` is the
+            # baton's own flag, set by ShutdownRequested; anything else that
+            # ends the loop is a fault, including a BaseException no
+            # ``except Exception`` clause sees.
+            if not self._baton._shutting_down and self._loop_fault is None:
+                self._loop_fault = "the baton event loop stopped without a shutdown request"
+                _logger.error(
+                    "adapter.loop_ended_unexpectedly",
+                    reason=self._loop_fault,
+                    consecutive_handler_failures=self._consecutive_handler_failures,
+                )
             # Release any wait_for_completion() waiters — the loop is gone, so
             # their completion events would otherwise never fire (#309).
             self._shutdown_event.set()
-            _logger.info("adapter.stopped")
+            _logger.info("adapter.stopped", loop_fault=self._loop_fault)
 
     async def shutdown(self) -> None:
         """Gracefully shut down the adapter.
