@@ -17,10 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the model the attempt runs on. Dated reset statements use that clock, or
   an explicit text zone, across CLI, interactive and OpenAI-compatible
   execution. Unknown dated clocks wait 60 seconds before a fresh invocation,
-  and so does a dated instant already past; an instant still ahead waits at
-  least one second and at most one day. V353 warns when a score names a model
-  on a primary or fallback that has no clock and does not state `none` (an
-  entry that names no model is not judged); it tests five
+  and so does a dated instant already past; a zone after any run of spaces or tabs is read (a line break ends the statement); an instant still ahead waits at
+  least one second and at most one day. V353 warns once per profile when a score
+  names a model on a primary or fallback that has no clock and does not state
+  `none` (an entry that names no model is not judged); it tests five
   known message shapes, so a profile with its own dated pattern may get no
   warning (the wait is still the bounded recheck). In the builtins, the Z.AI
   GLM models declare `+08:00` and the Claude models `none`; neither shared

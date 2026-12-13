@@ -2320,10 +2320,12 @@ dated message waits 60 seconds, then the existing expiry/dispatch path invokes
 the route afresh. Another refusal schedules another bounded wait. This is the
 existing retry mechanism, not a single-probe ramp or quota backoff policy.
 
-`mzt validate` emits WARNING V353 for each model a score names on a primary or
-fallback whose profile's patterns recognise supported unzoned dated reset
-wording (including interactive screen patterns) while that model has no clock
-and does not state `none`. The warning names the model. An entry that names no
+`mzt validate` emits WARNING V353 once per profile when a model the score names
+on a primary or fallback of that profile has no clock and does not state `none`,
+and the profile's patterns recognise supported unzoned dated reset wording
+(including interactive screen patterns). The warning names the first such model
+(in name order); declaring a clock on it and running validate again names the
+next. An entry that names no
 model is not judged: it runs the profile's default or the harness's own, which
 the profile owns and the score's author cannot change. Generic rate-limit
 patterns and explicit-text-zone-only patterns do not warn. The check probes five

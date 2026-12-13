@@ -53,8 +53,9 @@ _UNRESOLVABLE_ZONE_ABBREVIATIONS = frozenset({
 _BARE_OFFSET = re.compile(r"([+-])(\d{1,2})(?::?(\d{2}))?")
 # ... or after a UTC/GMT prefix, which may follow a space ("UTC+8").
 _PREFIXED_OFFSET = re.compile(r"(?:UTC|GMT)([+-])(\d{1,2})(?::?(\d{2}))?", re.IGNORECASE)
-_PARENTHESISED = re.compile(r"\s*\(\s*([^()\s]{1,64})\s*\)")
-_TOKEN = re.compile(r"(\s?)([^\s()\[\],;\"']{1,64})")
+# Any run of spaces or tabs may separate the time from its zone; a line break ends the statement.
+_PARENTHESISED = re.compile(r"[ \t]*\([ \t]*([^()\s]{1,64})[ \t]*\)")
+_TOKEN = re.compile(r"([ \t]*)([^\s()\[\],;\"']{1,64})")
 _TZ_KEY = re.compile(r"[A-Z][A-Za-z0-9_+-]*(?:/[A-Z][A-Za-z0-9_+-]*)+")
 
 

@@ -87,6 +87,33 @@ def test_fractional_seconds_do_not_hide_the_zone():
     assert wait(STEM + "2026-12-09T07:34:25.123Z", "+08:00") == AS_UTC
 
 
+# Independent review of 6f5063e4 (13 Dec): the zone reader allowed at most one whitespace
+# character, so a zone after two spaces or a tab fell back to the profile's clock.
+@pytest.mark.parametrize(
+    ("suffix", "profile", "expected"),
+    [
+        ("  Z", "+08:00", AS_UTC),
+        ("\t Z", "+08:00", AS_UTC),
+        ("\tZ", "+08:00", AS_UTC),
+        ("  Asia/Shanghai", "UTC", PROVIDER),
+        ("   UTC+8", "-08:00", PROVIDER),
+        ("  (Z)", "+08:00", AS_UTC),
+    ],
+)
+def test_a_zone_after_more_than_one_space_is_still_read(suffix, profile, expected):
+    assert wait(MESSAGE + suffix, profile) == expected
+
+
+@pytest.mark.parametrize("suffix", ["  PST", "\tPST", "  (PDT)"])
+def test_an_unresolvable_zone_after_more_than_one_space_is_still_not_trusted(suffix):
+    assert wait(MESSAGE + suffix, "+08:00") == RECHECK
+
+
+def test_a_newline_ends_the_reset_statement():
+    # Text on the next line is not part of the stated time.
+    assert wait(MESSAGE + "\nZ", "+08:00") == PROVIDER
+
+
 @pytest.mark.parametrize(
     "tail",
     [" and/or retry later", " (see below)", " (5 hour window)", ". Please wait.", " or/and"],

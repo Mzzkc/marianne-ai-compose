@@ -98,7 +98,16 @@ def test_unknown_clock_warns_for_each_transport(tmp_path, http, screen):
     ],
 )
 def test_generic_and_explicit_zone_only_patterns_do_not_warn(tmp_path, pattern):
-    assert check(tmp_path, {"clock": profile(pattern=pattern)}) == []
+    # A named model, so V353 reaches the pattern check (independent review, 13 Dec: without one
+    # these cases returned before the recognizer and passed whatever the pattern policy did).
+    profiles = {"clock": profile(pattern=pattern)}
+    assert check(tmp_path, profiles, instrument_config={"model": "m"}) == []
+
+
+def test_the_pattern_cases_reach_the_recognizer(tmp_path):
+    # Positive control for the case above: the same named model with a dated pattern does warn.
+    issues = check(tmp_path, {"clock": profile()}, instrument_config={"model": "m"})
+    assert [i.check_id for i in issues] == ["V353"]
 
 
 def test_declared_and_unused_profiles_do_not_warn(tmp_path):
