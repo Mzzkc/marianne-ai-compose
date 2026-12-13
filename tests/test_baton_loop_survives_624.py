@@ -604,7 +604,12 @@ class _ManagerRig:
     def fault(self) -> OSError:
         return OSError(5, "Input/output error", "watched-dir-vanished")
 
-    async def crash_loop(self, job_id: str = "j1") -> None:
+    @staticmethod
+    def hostile_fault() -> OSError:
+        """A fault whose message carries text rich would read as markup."""
+        return OSError(5, "Input/output error", "[/etc/passwd] gone [bold red]")
+
+    async def crash_loop(self, job_id: str = "j1", fault: OSError | None = None) -> None:
         """End the real baton loop WITHOUT a shutdown request, and prove it ended.
 
         WHERE the fault is injected matters. Behaviour 1 guards the handler
@@ -618,7 +623,8 @@ class _ManagerRig:
 
         The loop ending is asserted here, so no caller can pass by accident.
         """
-        fault = self.fault()
+        if fault is None:
+            fault = self.fault()
 
         def raising_check_completions() -> None:
             raise fault
@@ -825,6 +831,35 @@ async def _until_task_settled(task: Any, timeout: float = 20.0) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _render_conductor_status(
+    process_module: Any, rig: _ManagerRig, ready: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> str:
+    """Run the real ``get_conductor_status`` over a real readiness document.
+
+    Only the transport changes: ``asyncio.run`` is replaced by a function that
+    hands back this document instead of probing a socket. The PID-file probes
+    are pointed at the rig's own (private) pid file.
+    """
+    tmp_pid_file = rig.manager._config.pid_file
+
+    def _fake_run(coro: Any) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+        # NOT async: the command unpacks the return value of asyncio.run.
+        coro.close()
+        return {"uptime_seconds": 12.0, "shutting_down": False}, ready, {}
+
+    monkey = pytest.MonkeyPatch()
+    try:
+        monkey.setattr(process_module, "_resolve_live_pid_file", lambda default: tmp_pid_file)
+        monkey.setattr(process_module, "_read_pid", lambda path: 4242)
+        monkey.setattr(process_module, "_pid_alive", lambda pid: True)
+        monkey.setattr(process_module.asyncio, "run", _fake_run)
+        capsys.readouterr()
+        process_module.get_conductor_status()
+    finally:
+        monkey.undo()
+    return capsys.readouterr().out
+
+
 class TestManagerSeesTheLoopFault:
     async def test_manager_logs_loop_fault_with_exception_at_error(
         self, running_rig: tuple[_ManagerRig, Any, Any], rendered_logs: list[dict[str, Any]]
@@ -878,28 +913,53 @@ class TestManagerSeesTheLoopFault:
         rig, task, _ = running_rig
         await rig.crash_loop()
         await _until_task_settled(task)
-        tmp_pid_file = rig.manager._config.pid_file
         # The REAL readiness document of this crashed conductor, handed to the
         # REAL command. Only the transport is replaced.
         ready = await rig.readiness()
-
-        def _fake_run(coro: Any) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
-            # NOT async: the command unpacks the return value of asyncio.run.
-            coro.close()
-            return {"uptime_seconds": 12.0, "shutting_down": False}, ready, {}
-
-        monkey = pytest.MonkeyPatch()
-        try:
-            monkey.setattr(process_module, "_resolve_live_pid_file", lambda default: tmp_pid_file)
-            monkey.setattr(process_module, "_read_pid", lambda path: 4242)
-            monkey.setattr(process_module, "_pid_alive", lambda pid: True)
-            monkey.setattr(process_module.asyncio, "run", _fake_run)
-            process_module.get_conductor_status()
-        finally:
-            monkey.undo()
-        out = capsys.readouterr().out
+        out = _render_conductor_status(process_module, rig, ready, capsys)
         assert "Accepting work" not in out, f"conductor-status still says Accepting work:\n{out}"
         assert "Conductor fault" in out, f"conductor-status does not say why:\n{out}"
+
+    async def test_conductor_status_fault_line_is_not_doubled(
+        self, running_rig: tuple[_ManagerRig, Any, Any], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The fault is named ONCE. The reason already starts "Conductor fault:".
+
+        A pin found by reading the real panel: the first render prepended the
+        label to a reason that carried it, and the operator read "Conductor
+        fault: Conductor fault: …".
+        """
+        import marianne.daemon.process as process_module
+
+        rig, task, _ = running_rig
+        await rig.crash_loop()
+        await _until_task_settled(task)
+        ready = await rig.readiness()
+        out = _render_conductor_status(process_module, rig, ready, capsys)
+        assert out.count("Conductor fault:") == 1, (
+            f"the fault label appears {out.count('Conductor fault:')} times:\n{out}"
+        )
+
+    async def test_conductor_status_survives_brackets_in_the_fault_message(
+        self, running_rig: tuple[_ManagerRig, Any, Any], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The reason carries an exception's own text, and must not crash the command.
+
+        rich reads ``[...]`` as markup. A fault message naming a bracketed path
+        raised MarkupError inside conductor-status — the one command an
+        operator runs to learn why the conductor is faulted.
+        """
+        import marianne.daemon.process as process_module
+
+        rig, task, _ = running_rig
+        await rig.crash_loop(fault=_ManagerRig.hostile_fault())
+        await _until_task_settled(task)
+        ready = await rig.readiness()
+        out = _render_conductor_status(process_module, rig, ready, capsys)
+        assert "[/etc/passwd] gone [bold red]" in out, (
+            f"the fault's own text is not shown verbatim:\n{out}"
+        )
+        assert "Accepting work" not in out
 
 
 # ---------------------------------------------------------------------------
