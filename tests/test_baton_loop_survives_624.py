@@ -242,16 +242,25 @@ def stale_raiser(ws: Path):
 
     ``fails_first`` limits how many of the first StaleCheck events raise; the
     rest are handled normally. ``None`` (default) raises every time.
+    ``succeeds_at`` names call numbers (1-based) that are handled NORMALLY
+    instead of raising — a handler that recovers, then fails again.
     """
 
-    def build(*, fails_first: int | None = None) -> tuple[BatonAdapter, list[str]]:
+    def build(
+        *,
+        fails_first: int | None = None,
+        succeeds_at: tuple[int, ...] = (),
+    ) -> tuple[BatonAdapter, list[str]]:
         adapter = BatonAdapter()
         adapter.register_job("j1", [_make_sheet(ws)], dependencies={})
         calls: list[str] = []
 
         async def raising_stale(event: StaleCheck) -> None:
             calls.append("StaleCheck")
-            if fails_first is None or len(calls) <= fails_first:
+            call_number = len(calls)
+            if call_number in succeeds_at:
+                return
+            if fails_first is None or call_number <= fails_first:
                 raise OSError(5, "Input/output error", "watched-dir-vanished")
 
         # An UNGUARDED handler: the injection seam the issue itself names.
@@ -341,7 +350,15 @@ class TestHandlerExceptionSurvives:
     async def test_repeated_handler_failure_is_logged_every_time_and_bounded(
         self, stale_raiser, rendered_logs: list[dict[str, Any]]
     ) -> None:
+        """A handler failing the same way repeatedly is invoked a BOUNDED number of times.
+
+        The bound is ``threshold + 1`` invocations: the (threshold + 1)th is
+        the handler's one chance to recover, so it is still invoked. Every
+        event after it is logged at warning and never reaches the handler.
+        Nothing is quiet — each of the 40 occurrences produces a record.
+        """
         threshold = _threshold()
+        invoked_bound = threshold + 1
         total = 40
         adapter, calls = stale_raiser()
         driver = _LoopDriver(adapter)
@@ -352,34 +369,78 @@ class TestHandlerExceptionSurvives:
         failures = _events(rendered_logs, "adapter.event_handler_failed")
         skipped = _events(rendered_logs, "adapter.event_handler_skipped")
         # Bounded: the handler stops being retried for that event type …
-        assert len(calls) == threshold, (
+        assert len(calls) == invoked_bound, (
             f"a handler failing the same way {total} times was invoked {len(calls)}"
-            f" times (expected the bound, {threshold})"
+            f" times (expected the bound, {invoked_bound})"
         )
         # … and never quiet: every occurrence is logged, as a failure or a skip.
-        assert len(failures) == threshold
-        assert len(skipped) == total - threshold
-        assert [entry.get("consecutive_failures") for entry in skipped] == list(
-            range(threshold + 1, total + 1)
+        assert len(failures) == invoked_bound, (
+            f"{len(failures)} adapter.event_handler_failed records, expected {invoked_bound}"
         )
+        assert len(skipped) == total - invoked_bound, (
+            f"{len(skipped)} adapter.event_handler_skipped records,"
+            f" expected {total - invoked_bound}"
+        )
+        # Each record carries the running count, so the trend is visible.
+        assert [entry.get("consecutive_failures") for entry in failures] == list(
+            range(1, invoked_bound + 1)
+        )
+        assert [entry.get("consecutive_failures") for entry in skipped] == list(
+            range(invoked_bound + 1, total + 1)
+        )
+        assert all(entry["_level"] == logging.ERROR for entry in failures)
+        assert all(entry["_level"] == logging.WARNING for entry in skipped)
         await driver.finish()
 
-    async def test_failure_counter_resets_after_a_successful_event(self, stale_raiser) -> None:
-        # failing, failing, healthy, failing — no skip, the counter was reset.
-        adapter, calls = stale_raiser(fails_first=2)
+    async def test_failure_counter_resets_after_a_successful_event(
+        self, stale_raiser, rendered_logs: list[dict[str, Any]]
+    ) -> None:
+        """A SUCCESS of the failing handler type clears ITS OWN bound.
+
+        Discriminating on purpose: the bound is reached first (so a skip is
+        due), then the same handler succeeds once, then it fails again. Those
+        later failures must be INVOKED — the success of this very handler
+        type is evidence it recovered. (A success of some OTHER event type is
+        not: see the next test.)
+        """
+        threshold = _threshold()
+        recover_at = threshold + 1  # the (threshold + 1)th invocation is the one still allowed
+        adapter, calls = stale_raiser(succeeds_at=(recover_at,))
         driver = _LoopDriver(adapter)
-        driver.enqueue(_stale(), _stale(), _hit(), _stale(), ShutdownRequested(graceful=False))
+        # `threshold` failures reach the bound; the next StaleCheck is the
+        # handler's chance to recover and it SUCCEEDS; then two more failures
+        # must be invoked again, because the bound was cleared.
+        later = 2
+        driver.enqueue(
+            *[_stale() for _ in range(recover_at + later)],
+            ShutdownRequested(graceful=False),
+        )
         driver.start()
         await driver.drain()
 
-        assert len(calls) == 3, f"the failing handler ran {len(calls)} times, expected 3"
+        assert not _events(rendered_logs, "adapter.event_handler_skipped"), (
+            "a StaleCheck was skipped although the handler had just succeeded"
+        )
+        assert len(calls) == recover_at + later, (
+            f"the handler ran {len(calls)} times, expected {recover_at + later}:"
+            " failures after a success of the same type were skipped"
+        )
+        assert len(_events(rendered_logs, "adapter.event_handler_failed")) == threshold + later
         await driver.finish()
 
     async def test_a_different_event_type_is_still_handled_while_one_is_skipped(
         self, stale_raiser, rendered_logs: list[dict[str, Any]]
     ) -> None:
+        """While one event type is past its bound, another type is still handled.
+
+        And handling that other type does NOT lift the bound on the failing
+        one: its success says nothing about the failing handler, and if it
+        cleared the bound an inbox alternating the two would invoke the broken
+        handler on every occurrence, forever.
+        """
         threshold = _threshold()
-        adapter, _ = stale_raiser()
+        invoked_bound = threshold + 1
+        adapter, calls = stale_raiser()
         seen: list[str] = []
         original = adapter._handle_fermata_check
 
@@ -390,18 +451,30 @@ class TestHandlerExceptionSurvives:
         adapter._handle_fermata_check = recording_fermata  # type: ignore[method-assign]
         driver = _LoopDriver(adapter)
         driver.enqueue(
-            *[_stale() for _ in range(threshold)],  # takes StaleCheck to its bound
+            # Enough failures to pass the bound, then one MORE of the failing
+            # type (skipped), then a different type, then a last failing one.
+            *[_stale() for _ in range(invoked_bound + 1)],
             FermataCheck(job_id="j1", sheet_num=1),
+            _stale(),
             ShutdownRequested(graceful=False),
         )
         driver.start()
         await driver.drain()
 
-        # Precondition: StaleCheck really is at its bound in this run.
-        assert _events(rendered_logs, "adapter.event_handler_skipped"), (
-            "precondition failed: StaleCheck never reached its skip bound"
-        )
+        skipped = _events(rendered_logs, "adapter.event_handler_skipped")
+        # Precondition: StaleCheck really is past its bound in this run, and
+        # it got there by FAILING (not by never being invoked).
+        assert len(calls) == invoked_bound, f"fixture: the failing handler ran {len(calls)} times"
+        assert skipped, "precondition failed: StaleCheck never reached its skip bound"
         assert seen == ["FermataCheck"], "a different event type was skipped with the failing one"
+        # The other type being handled does not lift the bound on the failing one.
+        assert len(calls) == invoked_bound, (
+            "handling another event type lifted the skip: the failing handler ran"
+            f" {len(calls)} times"
+        )
+        assert len(skipped) == 2, (
+            f"expected the failing type skipped twice around the other type, got {len(skipped)}"
+        )
         await driver.finish()
 
 
