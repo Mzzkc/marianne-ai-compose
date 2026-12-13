@@ -95,3 +95,29 @@ certify them.
 | `scores/instrument-catalog-refresh-fold.yaml` | V325 ×1 | Top-level `instrument: strong` resolves through the shipped class map. |
 | `scores/instrument-catalog-refresh.yaml` | V325 ×1 | Top-level `instrument: strong` resolves through the shipped class map. |
 | `scores/thinking-lab.yaml` | V325 ×1 | Top-level `instrument: strong` resolves through the shipped class map. |
+
+# V353 per-model reset clock (GH #608, 2026-12-13)
+
+V353 judges only a model a score names: the one choice its author can change.
+A score that names no model runs the profile's default or the harness's own,
+which the profile owns, so it is not asked for a clock (owner decision,
+12 Dec 2026). Each row below was read in its score. Every hit names a model
+that its shipped profile does not list, so the profile cannot say which
+clock that model's dated reset messages use; a dated message would recheck
+after 60 seconds. True positives, not exceptions.
+
+| Score | Accepted growth | Reviewed reason |
+| --- | --- | --- |
+| `examples/finance/24x7-trader/bootstrap.yaml` | V353 ×1 | Names `claude-opus-4-7` on `claude-code`; the shipped profile no longer lists it. |
+| `examples/finance/24x7-trader/market-open.yaml` | V353 ×1 | Same model and profile as bootstrap. |
+| `examples/finance/24x7-trader/pre-market.yaml` | V353 ×1 | Same model and profile as bootstrap. |
+| `examples/finance/24x7-trader/weekly-review.yaml` | V353 ×1 | Same model and profile as bootstrap. |
+| `examples/getting-started/hello-local.yaml` | V353 ×1 | Names `ollama/gemma4:26b` on `opencode`; a local route the shipped profile does not list. |
+| `examples/rosetta/condorcet-s-premise.yaml` | V353 ×1 | Names `claude-opus-4-7` on `claude-code`. |
+| `examples/rosetta/join-semilattice-merge.yaml` | V353 ×1 | Names `claude-opus-4-7` on `claude-code`. |
+| `examples/rosetta/the-attested-merge-gate.yaml` | V353 ×1 | Names `ollama/gemma4:26b` on `opencode`. |
+| `examples/rosetta/the-precedent-bench.yaml` | V353 ×1 | Names `ollama/gemma4:26b` on `opencode`. |
+| `examples/rosetta/the-unprimed-falsifier.yaml` | V353 ×1 | Names `ollama/gemma4:26b` on `opencode`. |
+| `scores/generic-fleet-technique-research.yaml` | V353 ×1 | Names `glm-5.2[1m]` on `claude-code`: a Z.AI model the profile does not list, so its UTC+8 dated reset would be unknown. The case #608 exists for. |
+| `scores/instrument-catalog-build-fold.yaml` | V353 ×1 | Names `claude-opus-4-7` on `claude-code`. |
+| `scores/instrument-catalog-refresh-fold.yaml` | V353 ×1 | Names `claude-opus-4-7` on `claude-code`. |

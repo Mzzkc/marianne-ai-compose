@@ -1067,7 +1067,8 @@
     },
     "venue:examples/finance/24x7-trader/bootstrap.yaml": {
       "issues": {
-        "V336": 1
+        "V336": 1,
+        "V353": 1
       },
       "parse": "ok"
     },
@@ -1079,7 +1080,8 @@
     },
     "venue:examples/finance/24x7-trader/market-open.yaml": {
       "issues": {
-        "V336": 1
+        "V336": 1,
+        "V353": 1
       },
       "parse": "ok"
     },
@@ -1092,13 +1094,15 @@
     "venue:examples/finance/24x7-trader/pre-market.yaml": {
       "issues": {
         "V110": 1,
-        "V336": 1
+        "V336": 1,
+        "V353": 1
       },
       "parse": "ok"
     },
     "venue:examples/finance/24x7-trader/weekly-review.yaml": {
       "issues": {
-        "V336": 1
+        "V336": 1,
+        "V353": 1
       },
       "parse": "ok"
     },
@@ -1116,7 +1120,9 @@
       "parse": "ok"
     },
     "venue:examples/getting-started/hello-local.yaml": {
-      "issues": {},
+      "issues": {
+        "V353": 1
+      },
       "parse": "ok"
     },
     "venue:examples/getting-started/hello-setup.yaml": {
@@ -1301,7 +1307,8 @@
     "venue:examples/rosetta/condorcet-s-premise.yaml": {
       "issues": {
         "V325": 1,
-        "V336": 1
+        "V336": 1,
+        "V353": 1
       },
       "parse": "ok"
     },
@@ -1315,7 +1322,8 @@
     "venue:examples/rosetta/join-semilattice-merge.yaml": {
       "issues": {
         "V325": 1,
-        "V336": 3
+        "V336": 3,
+        "V353": 1
       },
       "parse": "ok"
     },
@@ -1344,7 +1352,8 @@
     "venue:examples/rosetta/the-attested-merge-gate.yaml": {
       "issues": {
         "V325": 1,
-        "V336": 3
+        "V336": 3,
+        "V353": 1
       },
       "parse": "ok"
     },
@@ -1358,25 +1367,30 @@
     "venue:examples/rosetta/the-precedent-bench.yaml": {
       "issues": {
         "V325": 1,
-        "V336": 3
+        "V336": 3,
+        "V353": 1
       },
       "parse": "ok"
     },
     "venue:examples/rosetta/the-unprimed-falsifier.yaml": {
       "issues": {
         "V325": 1,
-        "V336": 3
+        "V336": 3,
+        "V353": 1
       },
       "parse": "ok"
     },
     "venue:scores/generic-fleet-technique-research.yaml": {
-      "issues": {},
+      "issues": {
+        "V353": 1
+      },
       "parse": "ok"
     },
     "venue:scores/instrument-catalog-build-fold.yaml": {
       "issues": {
         "V325": 1,
-        "V336": 1
+        "V336": 1,
+        "V353": 1
       },
       "parse": "ok"
     },
@@ -1392,7 +1406,8 @@
     "venue:scores/instrument-catalog-refresh-fold.yaml": {
       "issues": {
         "V325": 1,
-        "V336": 1
+        "V336": 1,
+        "V353": 1
       },
       "parse": "ok"
     },

@@ -1,4 +1,4 @@
-"""V353: a sheet's model recognises a dated reset but has no clock.
+"""V353: a model the score names can read a dated reset but has no clock.
 
 Regex intent is undecidable in general. Probe supported unzoned dated-reset
 wordings against their reset-clause-free controls. Generic quota patterns and
@@ -84,8 +84,11 @@ class ResetTimezoneCheck:
             )
         except Exception:  # noqa: BLE001 — unbuildable scores belong to other checks
             return []
-        # Each chain entry runs one model; the clock may differ per model.
-        routes: set[tuple[str, str | None]] = set()
+        # Each chain entry runs one model, and the clock may differ per model.
+        # Only a model the score names is judged: that is the one choice the
+        # score's author can change. An entry that names none runs the
+        # profile's default or the harness's own, which the profile owns.
+        routes: set[tuple[str, str]] = set()
         for sheet in sheets:
             entries = [(sheet.instrument_name, sheet.instrument_config)]
             entries += list(
@@ -93,16 +96,16 @@ class ResetTimezoneCheck:
             )
             for name, entry_config in entries:
                 model = (entry_config or {}).get("model")
-                routes.add((name, str(model) if model else None))
+                if model:
+                    routes.add((name, str(model)))
         issues = []
         warned: set[str] = set()
-        for name, model in sorted(routes, key=lambda r: (r[0], r[1] or "")):
+        for name, model in sorted(routes):
             profile = ctx.profiles.get(name)
             if name in warned or profile is None or not _recognises_unzoned_date(profile, model):
                 continue
             warned.add(name)
-            running = model or profile.default_model
-            on_model = f" for model '{running}'" if running else ""
+            on_model = f" for model '{model}'"
             key = f"{profile.kind if profile.kind == 'http' else 'cli'}.errors.reset_timezone"
             issues.append(
                 ValidationIssue(

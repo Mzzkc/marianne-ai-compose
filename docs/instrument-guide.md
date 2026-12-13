@@ -1398,10 +1398,12 @@ dated message waits 60 seconds, then the existing expiry/dispatch path invokes
 the route afresh. Another refusal schedules another bounded wait. This is the
 existing retry mechanism, not a single-probe ramp or quota backoff policy.
 
-`mzt validate` emits WARNING V353 for each primary or fallback a score uses
-whose profile's patterns recognise supported unzoned dated reset wording
-(including interactive screen patterns) while the model that entry runs has no
-clock and does not state `none`. The warning names the model. Generic rate-limit
+`mzt validate` emits WARNING V353 for each model a score names on a primary or
+fallback whose profile's patterns recognise supported unzoned dated reset
+wording (including interactive screen patterns) while that model has no clock
+and does not state `none`. The warning names the model. An entry that names no
+model is not judged: it runs the profile's default or the harness's own, which
+the profile owns and the score's author cannot change. Generic rate-limit
 patterns and explicit-text-zone-only patterns do not warn. The check probes five
 known message shapes, so a profile with its own dated pattern may get no
 warning; the runtime still rechecks after 60 seconds.
@@ -1411,8 +1413,8 @@ The shipped profiles: in `claude-code`, the six Z.AI GLM models declare
 `zai-coding-plan/` models declare `"+08:00"`. Neither profile sets a profile-wide
 clock. The other `opencode` models (OpenCode-hosted and OpenRouter free tiers)
 declare nothing, because no limit message from those hosts has been captured,
-so V353 still asks about them. `claude-code`'s `default_model` is unset (the
-harness picks), so a score that names no model gets V353 until it names one.
+so V353 still asks about them when a score names one. A model a profile does
+not list (a retired or local model) has no clock either, so naming one warns.
 Whole-file profile shadowing replaces a builtin's model list; `extends` merges
 it. Score-level `rate_limit:` keys remain separate and reserved where
 documented.

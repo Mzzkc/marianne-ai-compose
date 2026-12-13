@@ -73,7 +73,10 @@ def check(tmp_path, profiles, **fields):
 
 @pytest.mark.parametrize("http,screen", [(False, False), (False, True), (True, False)])
 def test_unknown_clock_warns_for_each_transport(tmp_path, http, screen):
-    issues = check(tmp_path, {"clock": profile(http=http, screen=screen)})
+    issues = check(
+        tmp_path, {"clock": profile(http=http, screen=screen)},
+        instrument_config={"model": "m"},
+    )
     assert len(issues) == 1
     assert issues[0].check_id == "V353"
     assert issues[0].severity == ValidationSeverity.WARNING
@@ -99,7 +102,8 @@ def test_generic_and_explicit_zone_only_patterns_do_not_warn(tmp_path, pattern):
 
 
 def test_declared_and_unused_profiles_do_not_warn(tmp_path):
-    assert check(tmp_path, {"clock": profile(zone="+08:00"), "unused": profile("unused")}) == []
+    profiles = {"clock": profile(zone="+08:00"), "unused": profile("unused")}
+    assert check(tmp_path, profiles, instrument_config={"model": "m"}) == []
 
 
 def test_alias_chain_fallback_resolves_and_deduplicates(tmp_path):
@@ -108,7 +112,10 @@ def test_alias_chain_fallback_resolves_and_deduplicates(tmp_path):
         tmp_path,
         profiles,
         instrument="alias",
-        instruments={"alias": {"chain": ["clock", "unknown"]}},
+        instruments={"alias": {"chain": [
+            {"profile": "clock", "config": {"model": "m"}},
+            {"profile": "unknown", "config": {"model": "m"}},
+        ]}},
     )
     assert [issue.context for issue in issues] == ["unknown"]
 
@@ -120,7 +127,9 @@ def test_real_validate_json_and_suppression(tmp_path, monkeypatch):
     assert _known_suppression_severities()["V353"] == ValidationSeverity.WARNING
     monkeypatch.setattr(loader, "load_all_profiles", lambda **kw: {"clock": profile()})
     path = tmp_path / "score.yaml"
-    data = score(tmp_path).model_dump(mode="json", exclude_none=True)
+    data = score(tmp_path, instrument_config={"model": "m"}).model_dump(
+        mode="json", exclude_none=True
+    )
     path.write_text(yaml.safe_dump(data))
     result = CliRunner().invoke(app, ["validate", str(path), "--json"])
     payload = json.loads(result.stdout)
@@ -139,7 +148,11 @@ def test_validate_reference_has_warning_row():
 def test_class_fallback_is_checked(tmp_path):
     profiles = {"clock": profile(zone="UTC"), "unknown": profile("unknown")}
     user = tmp_path / "classes.yaml"
-    user.write_text("version: 1\nclasses:\n  reset-test: [clock, unknown]\n")
+    user.write_text(
+        "version: 1\nclasses:\n  reset-test:\n"
+        "    - {profile: clock, config: {model: m}}\n"
+        "    - {profile: unknown, config: {model: m}}\n"
+    )
     ctx = _ClassContext(
         profiles=profiles,
         class_map=load_class_map(
@@ -165,7 +178,7 @@ def test_warning_uses_winning_profile_not_shadowed_builtin(tmp_path):
     (base / "clock.yaml").write_text(yaml.safe_dump(profile(zone="UTC").model_dump(mode="json")))
     (upper / "clock.yaml").write_text(yaml.safe_dump(profile().model_dump(mode="json")))
     profiles = InstrumentProfileLoader.load_directories([base, upper])
-    assert len(check(tmp_path, profiles)) == 1
+    assert len(check(tmp_path, profiles, instrument_config={"model": "m"})) == 1
 
 
 # --- Per model (#608, owner: "this exposes a potential inflexibility in the profiles") ---
@@ -184,7 +197,7 @@ def models_profile(name="clock", zone=None, models=(), default_model=None):
 
 def test_a_model_with_its_own_clock_does_not_warn(tmp_path):
     p = models_profile(models=[("glm", "+08:00"), ("other", None)], default_model="glm")
-    assert check(tmp_path, {"clock": p}) == []
+    assert check(tmp_path, {"clock": p}, instrument_config={"model": "glm"}) == []
 
 
 def test_the_model_the_sheet_runs_decides_not_the_profile(tmp_path):
@@ -194,12 +207,25 @@ def test_the_model_the_sheet_runs_decides_not_the_profile(tmp_path):
     assert "other" in issues[0].message
 
 
-def test_no_model_named_and_no_default_uses_the_profile_clock(tmp_path):
-    # The harness picks its own model; only the profile's clock can apply.
+def test_a_score_that_names_no_model_is_not_asked_for_a_clock(tmp_path):
+    # V353 speaks to the score's author, who can act only on a model the score
+    # names. With none named, the model is the profile's default or the
+    # harness's own, which the author does not choose (owner, 12 Dec 2026).
     p = models_profile(models=[("glm", "+08:00")], default_model=None)
-    assert [i.check_id for i in check(tmp_path, {"clock": p})] == ["V353"]
-    p = models_profile(zone="UTC", models=[("glm", "+08:00")], default_model=None)
     assert check(tmp_path, {"clock": p}) == []
+    p = models_profile(models=[("other", None)], default_model="other")
+    assert check(tmp_path, {"clock": p}) == []
+
+
+def test_a_named_model_on_a_fallback_is_judged_too(tmp_path):
+    p = models_profile(models=[("glm", "+08:00"), ("other", None)])
+    issues = check(
+        tmp_path, {"clock": p},
+        instruments={"a": {"profile": "clock"},
+                     "b": {"profile": "clock", "config": {"model": "other"}}},
+        instrument="a", instrument_fallbacks=["b"],
+    )
+    assert [(i.check_id, "'other'" in i.message) for i in issues] == [("V353", True)]
 
 
 def test_two_models_on_one_profile_are_judged_separately(tmp_path):
