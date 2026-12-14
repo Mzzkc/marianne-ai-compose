@@ -55,7 +55,7 @@ from marianne.core.sheet import Sheet
 from marianne.daemon.baton import adapter as adapter_mod
 from marianne.daemon.baton.adapter import BatonAdapter
 from marianne.daemon.baton.events import FermataCheck, RateLimitHit, ShutdownRequested, StaleCheck
-from marianne.daemon.manager import DaemonJobStatus, JobMeta
+from marianne.daemon.manager import DaemonJobStatus, JobManager, JobMeta
 
 # ---------------------------------------------------------------------------
 # Log capture
@@ -702,13 +702,21 @@ async def _register_waiting_job(manager: Any, job_id: str, workspace: Path) -> t
     reasoning above is ever wrong, the test fails loudly instead of starting a
     real musician.
     """
-    from marianne.core.checkpoint import SheetState, SheetStatus
-
     committed = await manager._registry.register_job(
         job_id,
         workspace / "score.yaml",
         workspace,
     )
+    # A running job always has a checkpoint in the registry (the manager
+    # persists one on every baton state change); a resume loads it from
+    # there, so the fixture writes a real one the same way.
+    from marianne.core.checkpoint import CheckpointState, JobStatus, SheetState, SheetStatus
+
+    held_state = SheetState(sheet_num=1, status=SheetStatus.WAITING)
+    checkpoint = CheckpointState(job_id=job_id, job_name=job_id, total_sheets=1)
+    checkpoint.status = JobStatus.RUNNING
+    checkpoint.sheets = {1: held_state}
+    await manager._registry.save_checkpoint(job_id, checkpoint.model_dump_json())
     meta = JobMeta(
         job_id=committed.job_id,
         config_path=Path(committed.config_path),
@@ -720,12 +728,11 @@ async def _register_waiting_job(manager: Any, job_id: str, workspace: Path) -> t
     adapter = manager._baton_adapter
     assert adapter is not None
     _forbid_dispatch(adapter)
-    held = SheetState(sheet_num=1, status=SheetStatus.WAITING)
     adapter.register_job(
         job_id,
         [_make_sheet(workspace)],
         dependencies={},
-        live_sheets={1: held},
+        live_sheets={1: held_state},
     )
 
     async def _wait_as_a_job_would() -> None:
@@ -961,6 +968,81 @@ class TestManagerSeesTheLoopFault:
         )
         assert "Accepting work" not in out
 
+    async def test_loop_end_with_no_recorded_reason_is_still_logged(
+        self,
+        running_rig: tuple[_ManagerRig, Any, Any],
+        monkeypatch: pytest.MonkeyPatch,
+        rendered_logs: list[dict[str, Any]],
+    ) -> None:
+        """A dead loop is logged even when the adapter recorded no reason.
+
+        The manager and the baton keep SEPARATE shutdown flags. The adapter
+        settles ``loop_fault`` from the baton's; the manager's callback is
+        skipped on the manager's. If they ever disagree, the loop is gone,
+        no shutdown was requested and the reason is ``None`` — and the
+        callback must still say so. Returning early there is the GH #624
+        failure one layer up: nothing dispatches and nothing is logged.
+        """
+        rig, task, _ = running_rig
+        await rig.crash_loop()
+        await _until_task_settled(task)
+
+        # The disagreement, made real on a loop that HAS died unrequested: the
+        # adapter reports no fault although the manager is not shutting down.
+        monkeypatch.setattr(type(rig.adapter), "loop_fault", property(lambda _self: None))
+        assert rig.manager.shutting_down is False, "fixture: the manager is shutting down"
+        assert rig.manager._baton_loop_task is not None
+        assert rig.manager._baton_loop_task.done(), "fixture: the loop has not ended"
+
+        # Replay the real callback on the real, finished loop task, and judge
+        # ONLY what that call logs. The crash itself already logged the fault
+        # while the adapter still reported one; a test that read the whole
+        # capture passed on that earlier record and proved nothing.
+        rendered_logs.clear()
+        rig.manager._on_baton_loop_done(rig.manager._baton_loop_task)
+
+        records = _events(rendered_logs, "manager.baton_loop_ended_unexpectedly")
+        assert records, (
+            "the baton loop ended without a shutdown request and the manager logged"
+            " nothing: a dead loop must be reported even with no recorded reason"
+        )
+        assert records[-1]["_level"] == logging.ERROR
+        assert "OSError" in (records[-1].get("exception") or ""), (
+            "the record does not carry the exception that ended the loop"
+        )
+
+    async def test_loop_that_returns_without_a_request_is_logged(
+        self, rig: _ManagerRig, rendered_logs: list[dict[str, Any]]
+    ) -> None:
+        """A loop that simply RETURNED, with no shutdown requested, is a fault too.
+
+        ``log_task_exception`` logs nothing for a task that completed normally.
+        A baton loop only returns after ``ShutdownRequested``, so a clean
+        return while the manager is not shutting down means nothing will
+        dispatch from here on — and it must not pass in silence because there
+        is no exception to report.
+        """
+        manager = rig.manager
+        assert manager.shutting_down is False, "fixture: the manager is shutting down"
+
+        # A loop task that ended cleanly: no exception, not cancelled.
+        async def _returns_at_once() -> None:
+            return None
+
+        loop_task = asyncio.create_task(_returns_at_once(), name="baton-loop")
+        await loop_task
+        assert not loop_task.cancelled() and loop_task.exception() is None
+
+        rendered_logs.clear()
+        manager._on_baton_loop_done(loop_task)
+
+        records = _events(rendered_logs, "manager.baton_loop_ended_unexpectedly")
+        assert records, (
+            "the baton loop returned without a shutdown request and the manager"
+            " logged nothing: a clean return dispatches nothing from then on"
+        )
+        assert records[-1]["_level"] == logging.ERROR
+
 
 # ---------------------------------------------------------------------------
 # Behaviour 2 — controls
@@ -1020,6 +1102,33 @@ class TestCancelledByTheLoopFault:
         )
         assert "Conductor fault" in (meta.error_message or ""), (
             f"the job's error_message does not name the conductor fault: {meta.error_message!r}"
+        )
+
+    async def test_cancellation_log_does_not_claim_a_shutdown_for_a_fault(
+        self, running_rig: tuple[_ManagerRig, Any, Any], rendered_logs: list[dict[str, Any]]
+    ) -> None:
+        """The log must not say "shutting down" about a crash.
+
+        ``wait_for_completion`` raises ``CancelledError("baton adapter shutting
+        down while waiting for job …")`` whenever the adapter's shutdown event
+        wins — and the loop's ``finally`` sets that event when the loop CRASHES
+        too. The manager logs that text as ``job.cancelled_during_execution``.
+        So beside the recorded cause, the log still told the operator a
+        shutdown was in progress when none was requested.
+        """
+        rig, task, _ = running_rig
+        await rig.crash_loop()
+        await _until_task_settled(task)
+
+        records = _events(rendered_logs, "job.cancelled_during_execution")
+        assert records, "the job's cancellation was not logged"
+        reasons = " | ".join(str(record.get("reason") or "") for record in records)
+        assert "shutting down" not in reasons, (
+            f"a job cancelled by the CONDUCTOR FAULT is logged as a shutdown: {reasons!r}"
+        )
+        assert any(record.get("terminal_reason") == "conductor_fault" for record in records), (
+            "the cancellation record does not carry terminal_reason=conductor_fault:"
+            f" {records!r}"
         )
 
     async def test_fault_cancellation_record_survives_the_registry(
@@ -1108,6 +1217,67 @@ class TestCancelledByTheLoopFault:
             # The resume task is real; stop it the way the fixture does.
             resumed = rig.manager._jobs.get("j1")
             _cancel_waiter_if_live(resumed)
+
+
+class TestResumeAfterConductorRestart:
+    """The recovery the fault notice promises must work: restart, then resume."""
+
+    async def test_fault_record_survives_a_restart_and_resume_is_accepted(
+        self,
+        running_rig: tuple[_ManagerRig, Any, Any],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """After a conductor restart the loop is healthy and the SAME job resumes.
+
+        The notice tells the operator: "restart the conductor service … then
+        resume". This pins that the advice is true. The restart is a second
+        JobManager opened on the first one's registry — what `mzt start` does
+        after a stop — and the job keeps its fault record across it, so the
+        cause stays visible in history once the conductor is back.
+        """
+        rig, task, _ = running_rig
+        first = rig.manager
+        await rig.crash_loop()
+        await _until_task_settled(task)
+        refused = await first.resume_job("j1")
+        assert refused.status == "rejected", "precondition: resume must be refused while faulted"
+
+        # Restart: same registry, a fresh conductor. The first is shut down
+        # exactly as `mzt stop` would; its waiter is already settled.
+        config = first._config
+        await first.shutdown(graceful=False)
+
+        second = JobManager(config)
+        # Never let the restarted conductor reach a real tmux server either.
+        monkeypatch.setattr(second, "_sweep_orphan_interactive_sessions", _no_sweep)
+        await asyncio.wait_for(second.start(), timeout=30.0)
+        _REFUSED_DISPATCHES.clear()
+        try:
+            # The loop is healthy again …
+            assert getattr(second._baton_adapter, "loop_fault", None) is None, (
+                "the restarted conductor inherited the previous conductor's loop fault"
+            )
+            # … the fault record is still there, so the cause is not erased …
+            record = await second._registry.get_job("j1")
+            assert record is not None
+            assert record.terminal_reason == "conductor_fault", (
+                f"the fault record did not survive the restart: {record.terminal_reason!r}"
+            )
+            # … and the resume the notice promises is accepted, not refused.
+            adapter = second._baton_adapter
+            assert adapter is not None
+            _forbid_dispatch(adapter)
+            response = await second.resume_job("j1")
+            try:
+                assert response.status == "accepted", (
+                    f"resume after a conductor restart was {response.status!r}:"
+                    f" {response.message!r} — the notice's advice does not work"
+                )
+            finally:
+                _cancel_waiter_if_live(second._jobs.get("j1"))
+        finally:
+            await second.shutdown(graceful=False)
 
 
 class TestResumeRejectionReachesTheCli:
