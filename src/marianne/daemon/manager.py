@@ -1038,6 +1038,11 @@ class JobManager:
             self._baton_adapter.run(),
             name="baton-loop",
         )
+        # GH #624: if the loop ends without a shutdown request, say so at
+        # error with the exception — and retrieve it, so the task never holds
+        # an unread one. Nothing restarts the loop; readiness turns false
+        # (health.py) and the jobs it cancelled record the cause.
+        self._baton_loop_task.add_done_callback(self._on_baton_loop_done)
         _logger.info("manager.baton_adapter_started")
 
         # Interactive-mode hygiene: tmux sessions survive a daemon crash
@@ -5743,6 +5748,54 @@ class JobManager:
     def shutting_down(self) -> bool:
         """Whether the manager is in the process of shutting down."""
         return self._shutting_down
+
+    @property
+    def baton_loop_fault(self) -> str | None:
+        """Why the baton event loop is not running although it should be.
+
+        ``None`` while the loop is healthy, has not been started, or stopped
+        because a shutdown was requested. Otherwise the adapter's one-line
+        reason (GH #624). The health check and the cancellation record read
+        this; the adapter is the single owner of the fact.
+        """
+        adapter = self._baton_adapter
+        if adapter is None:
+            return None
+        return adapter.loop_fault
+
+    def _on_baton_loop_done(self, task: asyncio.Task[Any]) -> None:
+        """Done-callback of the baton loop task (GH #624).
+
+        A loop that ended because a shutdown was requested, or because it was
+        cancelled, is the normal end of life and is not logged here. ANY other
+        end is a conductor fault, and is logged at error — from the task's own
+        outcome, BEFORE anything else is consulted. The manager and the baton
+        keep separate shutdown flags (the adapter settles ``loop_fault`` from
+        the baton's; this callback is skipped on the manager's), so a dead loop
+        with no recorded reason is a real state, not an impossible one: reading
+        the reason first and returning on ``None`` logged nothing in exactly
+        that state — nothing dispatching, nothing said.
+        """
+        if task.cancelled() or self._shutting_down:
+            return
+        exc = log_task_exception(task, _logger, "manager.baton_loop_ended_unexpectedly")
+        if exc is None:
+            # Ended with no exception and no shutdown request: the loop
+            # returned. It dispatches nothing from here on, which is a fault
+            # whatever the adapter recorded.
+            _logger.error(
+                "manager.baton_loop_ended_unexpectedly",
+                error="the baton event loop returned without a shutdown request",
+                task_name=task.get_name(),
+            )
+        fault = self.baton_loop_fault
+        _logger.error(
+            "manager.baton_loop_fault",
+            reason=fault
+            or "the baton event loop stopped without a shutdown request (no reason recorded)",
+            exception_type=type(exc).__name__ if exc is not None else None,
+            restart_required=True,
+        )
 
     @property
     def in_flight_sheets(self) -> list[dict[str, Any]]:

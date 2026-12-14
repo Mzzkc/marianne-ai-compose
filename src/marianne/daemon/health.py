@@ -31,6 +31,32 @@ if TYPE_CHECKING:
 
 _logger = get_logger("daemon.health")
 
+# GH #624: the machine-readable cause recorded on a job the conductor fault
+# cancelled. `mzt status` shows the human text (error_message); this value is
+# for history, queries and anything that must tell a conductor fault from an
+# operator cancel.
+CONDUCTOR_FAULT = "conductor_fault"
+
+
+def conductor_fault_notice(loop_fault: str) -> str:
+    """The operator-facing reason for a conductor fault, built once (GH #624).
+
+    Three consumers must say the same thing — readiness's ``not_ready_reason``,
+    the cancelled job's ``error_message`` and the ``mzt resume`` refusal — so
+    the text is built here, in the libretto's three parts: what failed, why it
+    failed, what to do.
+
+    Args:
+        loop_fault: The adapter's one-line reason (``BatonAdapter.loop_fault``).
+    """
+    return (
+        f"Conductor fault: {loop_fault}. "
+        "Running jobs were cancelled by this fault, not by an operator. "
+        "`mzt resume` cannot continue them in this conductor: "
+        "restart the conductor service when no jobs are running, then resume."
+    )
+
+
 
 class HealthChecker:
     """Daemon health and readiness probes.
@@ -94,6 +120,11 @@ class HealthChecker:
         when resources are within limits, the failure rate is not
         elevated, and notifications are functional; ``"not_ready"``
         otherwise.
+
+        GH #624: the baton event loop must be alive. A loop that ended
+        without a shutdown request dispatches nothing, so the conductor is
+        not ready however healthy its resources look, and ``not_ready_reason``
+        says why.
         """
         snapshot = await self._monitor.check_now()
         accepting = self._monitor.is_accepting_work()
@@ -101,9 +132,14 @@ class HealthChecker:
         notif_degraded = self._manager.notifications_degraded
 
         shutting_down = self._manager.shutting_down
+        # The adapter owns loop liveness (single source of truth); the manager
+        # exposes it. None while the loop is healthy or stopped by request.
+        loop_fault = self._manager.baton_loop_fault
+        baton_loop_alive = loop_fault is None
         is_ready = (
             accepting
             and not shutting_down
+            and baton_loop_alive
             and not failure_elevated
             and not notif_degraded
         )
@@ -125,6 +161,10 @@ class HealthChecker:
             "event_loop_lag_ms": self._monitor.event_loop_lag_ms,
             "event_loop_lag_peak_ms": self._monitor.event_loop_lag_peak_ms,
             "io_pressure": read_io_pressure(),
+            # GH #624: additive keys. Why the conductor is not ready, in the
+            # libretto's three parts — what failed, why, what to do.
+            "baton_loop_alive": baton_loop_alive,
+            "not_ready_reason": None if loop_fault is None else conductor_fault_notice(loop_fault),
         }
 
     def on_job_completed(self) -> None:
