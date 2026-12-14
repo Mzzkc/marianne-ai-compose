@@ -83,12 +83,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer ready: `daemon.ready` gains two additive keys, `baton_loop_alive` and `not_ready_reason`,
   and `mzt conductor-status` prints the reason instead of `Accepting work`. Nothing restarts the
   loop — a restart would re-run the initial dispatch and would mask a deterministic fault by
-  retrying it. Restart the conductor service when no jobs are running.
+  retrying it. Restart the conductor service to dispatch again.
 - **Jobs cancelled by a conductor fault say so, and `mzt resume` stops pretending (GH #624).** A
   job cancelled because the loop died was recorded as an ordinary cancellation — no cause, no
   message — so `mzt status` showed a job the operator never cancelled. It is now recorded with
-  `terminal_reason: conductor_fault` and an error message that names the fault; an operator cancel
-  is not labelled this way. `mzt resume` of such a job in the same conductor used to answer
+  `terminal_reason: conductor_fault` and an error message that names the fault. An operator's
+  cancel is not labelled this way, and cancelling a job the fault already ended does not erase
+  the cause. `mzt resume` of such a job in the same conductor used to answer
   `Job resume queued` and then cancel it again at once, so it reported success and continued
   nothing, every time. It is now refused with the reason, and succeeds after the conductor service
   is restarted.
