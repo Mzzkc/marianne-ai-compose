@@ -36,8 +36,6 @@ from marianne.daemon.pgroup import ProcessGroupManager
 from marianne.daemon.task_utils import log_task_exception
 
 if TYPE_CHECKING:
-    from rich.console import RenderableType
-
     from marianne.daemon.health import HealthChecker
     from marianne.daemon.ipc.handler import RequestHandler
     from marianne.daemon.ipc.server import DaemonServer
@@ -620,7 +618,7 @@ def get_conductor_status(
         typer.echo(json.dumps(payload, indent=2, sort_keys=True))
         return
 
-    from rich.console import Console, Group
+    from rich.console import Console
     from rich.panel import Panel
 
     con = Console()
@@ -647,11 +645,8 @@ def get_conductor_status(
         else:
             uptime_str = f"{hours}h {minutes}m {seconds}s"
 
-    # Build panel content. Mostly markup strings; the GH #624 fault reason is a
-    # rich.text.Text (never parsed as markup). RenderableType is rich's own
-    # union for "a string or any object rich can render" — ConsoleRenderable
-    # excludes str, and typing the list with it fails mypy on every line.
-    lines: list[RenderableType] = []
+    # Build panel content
+    lines: list[str] = []
     lines.append(
         f"PID {display_pid} [dim]\u00b7[/dim] Up {uptime_str}"
         if uptime_str else f"PID {display_pid}"
@@ -675,14 +670,13 @@ def get_conductor_status(
         # and the `mzt resume` refusal.
         not_ready_reason = ready.get("not_ready_reason")
         if isinstance(not_ready_reason, str) and not_ready_reason:
-            from rich.text import Text
+            from rich.markup import escape
 
-            # A Text object is never parsed as markup. The reason carries an
-            # exception's own message, and a "[...]" in it (a path, a
-            # cleanup error naming a directory) would otherwise raise
-            # MarkupError here — crashing conductor-status exactly when the
-            # operator needs it.
-            lines.append(Text(not_ready_reason, style="bold red"))
+            # The reason carries an exception's own message, and rich reads
+            # "[...]" as markup — a bracketed path would raise MarkupError
+            # here, crashing conductor-status exactly when the operator needs
+            # it. Escaped, it renders verbatim; the panel stays a string.
+            lines.append(f"[bold red]{escape(not_ready_reason)}[/bold red]")
 
         running_jobs = ready.get("running_jobs", 0)
         lines.append("")
@@ -782,9 +776,7 @@ def get_conductor_status(
         border_style = "red"
     else:
         border_style = "yellow"
-    # A Group puts each entry on its own line and takes any renderable, so the
-    # Text fault reason sits among the markup strings without being parsed.
-    con.print(Panel(Group(*lines), title="Conductor", border_style=border_style))
+    con.print(Panel("\n".join(lines), title="Conductor", border_style=border_style))
 
     if daemon_info:
         version = daemon_info.get("version", "?")

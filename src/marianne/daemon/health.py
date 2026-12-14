@@ -38,22 +38,52 @@ _logger = get_logger("daemon.health")
 CONDUCTOR_FAULT = "conductor_fault"
 
 
-def conductor_fault_notice(loop_fault: str) -> str:
+def loop_fault_reason(value: object) -> str | None:
+    """The loop's fault as a reason string, or ``None`` when there is no fault.
+
+    A fault IS a reason: a non-empty ``str`` naming what ended the loop.
+    Anything else means the loop is not faulted — ``None``, a missing value,
+    or an object that merely answers "not None". Readiness, the cancellation
+    record and the resume refusal all decide through this one function, so
+    they cannot disagree, and so liveness never rests on an object's
+    truthiness: a manager that stands in for the real one (a test double, a
+    partially built manager) reports no adapter and must read as healthy, not
+    as faulted by whatever its attributes happen to answer.
+    """
+    return value if isinstance(value, str) and value else None
+
+
+def conductor_fault_notice(
+    loop_fault: str, *, consequence: str = "", recovery: str = ""
+) -> str:
     """The operator-facing reason for a conductor fault, built once (GH #624).
 
-    Three consumers must say the same thing — readiness's ``not_ready_reason``,
-    the cancelled job's ``error_message`` and the ``mzt resume`` refusal — so
-    the text is built here, in the libretto's three parts: what failed, why it
-    failed, what to do.
+    Three consumers must agree on what went wrong — readiness's
+    ``not_ready_reason``, the cancelled job's ``error_message`` and the
+    ``mzt resume`` refusal — so the core is built here, in the libretto's three
+    parts: what failed, why, what to do.
+
+    The core states only what is true of EVERY conductor fault. What the fault
+    did to jobs is not: a loop can die with nothing running. A caller that
+    knows a job was cancelled by the fault says so through ``consequence``; the
+    others do not, so the reason never narrates a cancellation that did not
+    happen.
 
     Args:
         loop_fault: The adapter's one-line reason (``BatonAdapter.loop_fault``).
+        consequence: What the fault did, true for THIS caller's situation —
+            a statement of fact, never an instruction. Inserted between what
+            failed and what to do.
+        recovery: The step that FOLLOWS the restart, when there is one, as a
+            continuation of the sentence ("Restart the conductor service" +
+            ``recovery``). A caller that knows a job was cancelled passes
+            ", then resume it"; the template owns the restart, so it is said
+            once and first. Read top to bottom, the order is the order to act.
     """
     return (
         f"Conductor fault: {loop_fault}. "
-        "Running jobs were cancelled by this fault, not by an operator. "
-        "`mzt resume` cannot continue them in this conductor: "
-        "restart the conductor service when no jobs are running, then resume."
+        f"{consequence}"
+        f"Restart the conductor service{recovery or ' to dispatch again'}."
     )
 
 
@@ -134,7 +164,7 @@ class HealthChecker:
         shutting_down = self._manager.shutting_down
         # The adapter owns loop liveness (single source of truth); the manager
         # exposes it. None while the loop is healthy or stopped by request.
-        loop_fault = self._manager.baton_loop_fault
+        loop_fault = loop_fault_reason(self._manager.baton_loop_fault)
         baton_loop_alive = loop_fault is None
         is_ready = (
             accepting

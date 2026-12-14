@@ -4270,16 +4270,20 @@ class JobManager:
         # nothing, every time. Refuse, and say what does work: the conductor
         # has to be restarted first. Keyed on the fault, not on the job's
         # CANCELLED status, so an ordinary cancelled job still resumes.
-        loop_fault = self.baton_loop_fault
+        from marianne.daemon.health import conductor_fault_notice, loop_fault_reason
+
+        loop_fault = loop_fault_reason(self.baton_loop_fault)
         if loop_fault is not None:
-            from marianne.daemon.health import conductor_fault_notice
 
             return JobResponse(
                 job_id=job_id,
                 status="rejected",
-                message=(
-                    "Cannot resume while the conductor is faulted. "
-                    f"{conductor_fault_notice(loop_fault)}"
+                message=conductor_fault_notice(
+                    loop_fault,
+                    consequence=(
+                        "This job cannot be resumed in this conductor. "
+                    ),
+                    recovery=", then resume it",
                 ),
             )
         meta = self._job_meta.get(job_id)
@@ -5779,7 +5783,9 @@ class JobManager:
         adapter = self._baton_adapter
         if adapter is None:
             return None
-        return adapter.loop_fault
+        from marianne.daemon.health import loop_fault_reason
+
+        return loop_fault_reason(adapter.loop_fault)
 
     def _on_baton_loop_done(self, task: asyncio.Task[Any]) -> None:
         """Done-callback of the baton loop task (GH #624).
@@ -5806,7 +5812,9 @@ class JobManager:
                 error="the baton event loop returned without a shutdown request",
                 task_name=task.get_name(),
             )
-        fault = self.baton_loop_fault
+        from marianne.daemon.health import loop_fault_reason
+
+        fault = loop_fault_reason(self.baton_loop_fault)
         _logger.error(
             "manager.baton_loop_fault",
             reason=fault
@@ -6532,26 +6540,65 @@ class JobManager:
                         # loop ended WITHOUT a shutdown request was recorded
                         # as an ordinary cancellation — no cause, no message —
                         # so `mzt status` showed a job the operator never
-                        # cancelled. Record WHY. This branch runs only for a
-                        # status that is NOT yet CANCELLED: cancel_job()
-                        # sets CANCELLED in the same step as task.cancel(),
-                        # before this arm can run, so an operator cancel
-                        # never reaches here — pinned by the over-labelling
-                        # control in tests/test_baton_loop_survives_624.py. A
-                        # conductor shutdown is not a fault (loop_fault None).
-                        loop_fault = self.baton_loop_fault
-                        if loop_fault is not None:
-                            from marianne.daemon.health import (
-                                CONDUCTOR_FAULT,
-                                conductor_fault_notice,
-                            )
+                        # cancelled. Record WHY, read at this moment.
+                        #
+                        # What keeps an OPERATOR cancel from being labelled a
+                        # fault is the fault itself being absent, not an
+                        # ordering: the job's arm can run before cancel_job's
+                        # status write has landed, so the CANCELLED check above
+                        # is not what protects it. If the loop is ALREADY dead
+                        # when an operator cancels, the job's waiter was
+                        # cancelled by the fault first, and recording
+                        # conductor_fault is the true account of what ended
+                        # that job (the cancel still succeeds; the job is
+                        # CANCELLED either way). A conductor shutdown is not a
+                        # fault: loop_fault is None while it is requested.
+                        from marianne.daemon.health import (
+                            CONDUCTOR_FAULT,
+                            conductor_fault_notice,
+                            loop_fault_reason,
+                        )
 
-                            await self._set_job_status(
-                                job_id,
-                                DaemonJobStatus.CANCELLED,
-                                error_message=conductor_fault_notice(loop_fault),
-                                terminal_reason=CONDUCTOR_FAULT,
+                        loop_fault = loop_fault_reason(self.baton_loop_fault)
+                        if loop_fault is not None:
+                            # A FINAL write. This arm is already handling one
+                            # cancellation; a second can arrive while the
+                            # record is in flight — an operator cancelling the
+                            # jobs the fault killed, which is the natural
+                            # reaction to it. That second cancellation used to
+                            # propagate out of the awaited write, so the task
+                            # ended with NO cause and the job read as an
+                            # ordinary operator cancel. Hold any cancellation
+                            # until the cause has landed, then let it through.
+                            record = asyncio.ensure_future(
+                                self._set_job_status(
+                                    job_id,
+                                    DaemonJobStatus.CANCELLED,
+                                    error_message=conductor_fault_notice(
+                                        loop_fault,
+                                        consequence=(
+                                            "This job was cancelled by that fault,"
+                                            " not by an operator. "
+                                        ),
+                                        recovery=", then resume it",
+                                    ),
+                                    terminal_reason=CONDUCTOR_FAULT,
+                                )
                             )
+                            while not record.done():
+                                try:
+                                    await asyncio.shield(record)
+                                except asyncio.CancelledError:
+                                    if record.done():
+                                        # The write itself raised; surface
+                                        # its outcome rather than hide it.
+                                        record.result()
+                                    # A cancellation arrived mid-write.
+                                    # Hold it: wait for the cause to land,
+                                    # then fall through to the bare `raise`
+                                    # below, which ends the task cancelled.
+                            # The write is over; re-raise anything it raised.
+                            record.result()
                         else:
                             await self._set_job_status(
                                 job_id,
