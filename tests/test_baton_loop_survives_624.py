@@ -106,6 +106,16 @@ def _threshold() -> int:
     return getattr(adapter_mod, "_HANDLER_FAILURE_SKIP_THRESHOLD", 8)
 
 
+def _says(text: str, phrase: str) -> bool:
+    """Does the operator-facing ``text`` contain ``phrase``?
+
+    Case-insensitive on purpose: these phrases are pinned so the operator is
+    TOLD the thing, and a phrase that begins a sentence is capitalised. Pinning
+    the case pinned where a phrase happened to sit, not what it says.
+    """
+    return phrase.casefold() in text.casefold()
+
+
 # ---------------------------------------------------------------------------
 # Adapter-loop driver
 # ---------------------------------------------------------------------------
@@ -907,10 +917,36 @@ class TestManagerSeesTheLoopFault:
         await _until_task_settled(task)
 
         reason = (await rig.readiness()).get("not_ready_reason") or ""
-        assert "Conductor fault" in reason, f"not_ready_reason does not name the fault: {reason!r}"
-        assert "without a shutdown request" in reason
-        assert "restart the conductor" in reason
-        assert "OSError" in reason
+        assert _says(reason, "Conductor fault"), (
+            f"not_ready_reason does not name the fault: {reason!r}"
+        )
+        assert _says(reason, "without a shutdown request"), reason
+        assert _says(reason, "restart the conductor"), reason
+        assert _says(reason, "OSError"), reason
+
+    async def test_readiness_reason_does_not_narrate_a_cancellation_that_never_happened(
+        self, rig: _ManagerRig
+    ) -> None:
+        """The reason says what happened to THIS conductor, not a canned story.
+
+        ``not_ready_reason`` is the one place an operator looks when the
+        conductor goes not-ready. With no job running when the loop died, a
+        reason that reads "Running jobs were cancelled by this fault" describes
+        something that did not happen — and sends the operator looking for
+        cancelled work that does not exist.
+        """
+        assert not rig.manager.in_flight_sheets, "fixture: a job is running"
+        await rig.crash_loop()
+
+        reason = (await rig.readiness()).get("not_ready_reason") or ""
+        assert reason, "a faulted conductor gives no reason"
+        assert _says(reason, "Conductor fault"), reason
+        assert _says(reason, "without a shutdown request"), reason
+        assert _says(reason, "restart the conductor"), reason
+        assert "cancelled" not in reason.casefold(), (
+            "no job was running, yet the reason claims jobs were cancelled:"
+            f" {reason!r}"
+        )
 
     async def test_conductor_status_does_not_say_accepting_work(
         self, running_rig: tuple[_ManagerRig, Any, Any], capsys: pytest.CaptureFixture[str]
@@ -1191,6 +1227,51 @@ class TestCancelledByTheLoopFault:
         assert "Error:" in out, f"`mzt status` prints no cause for the cancelled job:\n{out}"
         assert "Conductor fault" in out
 
+    async def test_status_renders_the_managers_own_live_state_after_the_fault(
+        self, running_rig: tuple[_ManagerRig, Any, Any], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Nothing is copied by hand: the manager writes its live state, the renderer reads it.
+
+        The test above pins the renderer on a state this test built. This one
+        closes the chain it skipped. A job submitted for real has a live
+        ``CheckpointState`` (the manager creates it on submission and on
+        resume) and ``mzt status <job>`` renders THAT object. So the job gets
+        a live state here, as a submission would give it; the real
+        ``_set_job_status`` populates it when the fault cancels the job; and
+        the real renderer prints it. If the manager wrote the cause to its
+        metadata and its registry but not to its live state, only this test
+        would see it — and the operator, who reads `mzt status`, would not.
+        """
+        from marianne.cli.commands.status import _output_status_rich
+        from marianne.core.checkpoint import CheckpointState, JobStatus, SheetState, SheetStatus
+
+        rig, task, meta = running_rig
+        # The live state a submission creates for a running job.
+        live = CheckpointState(job_id="j1", job_name="j1", total_sheets=1)
+        live.status = JobStatus.RUNNING
+        live.sheets = {1: SheetState(sheet_num=1, status=SheetStatus.WAITING)}
+        rig.manager._live_states["j1"] = live
+        assert live.error_message is None and live.terminal_reason is None
+
+        await rig.crash_loop()
+        await _until_task_settled(task)
+
+        # Written by the manager's own _set_job_status, not by this test.
+        assert rig.manager._live_states["j1"] is live, "the live state was replaced"
+        assert live.status is JobStatus.CANCELLED
+        assert live.terminal_reason == "conductor_fault", (
+            f"the manager did not write the cause to its live state: {live.terminal_reason!r}"
+        )
+        assert live.error_message == meta.error_message, (
+            "the live state's message differs from the metadata's"
+        )
+
+        capsys.readouterr()
+        _output_status_rich(live)
+        out = capsys.readouterr().out
+        assert "Error:" in out, f"`mzt status` prints no cause for the cancelled job:\n{out}"
+        assert "Conductor fault" in out
+
     async def test_operator_cancel_is_not_labelled_a_conductor_fault(
         self, running_rig: tuple[_ManagerRig, Any, Any]
     ) -> None:
@@ -1204,6 +1285,76 @@ class TestCancelledByTheLoopFault:
         )
         assert "Conductor fault" not in (meta.error_message or "")
 
+    async def test_operator_cancel_on_a_healthy_conductor_stays_an_operator_cancel(
+        self, running_rig: tuple[_ManagerRig, Any, Any]
+    ) -> None:
+        """Control: the operator cancels a HEALTHY conductor; a later crash does not relabel it.
+
+        Driven through the real ``cancel_job``. What keeps the cancel
+        unlabelled is that the loop is healthy when the job's cancellation arm
+        reads the fault — NOT an ordering between cancel_job's status write and
+        that arm, which this trace showed can go either way.
+        """
+        rig, task, meta = running_rig
+        assert await rig.loop_fault() is None, "fixture: the loop is not healthy"
+
+        assert await rig.manager.cancel_job("j1", source="operator") is True
+        await _until_task_settled(task)
+        assert meta.terminal_reason != "conductor_fault"
+        assert "Conductor fault" not in (meta.error_message or "")
+
+        # The loop dies only now, after the operator's cancel has settled.
+        await rig.crash_loop()
+        assert meta.status is DaemonJobStatus.CANCELLED
+        assert meta.terminal_reason != "conductor_fault", (
+            "an operator's cancel was relabelled as a conductor fault because the"
+            f" loop crashed after it: terminal_reason={meta.terminal_reason!r}"
+        )
+        assert "Conductor fault" not in (meta.error_message or "")
+
+    async def test_cancel_of_a_job_the_fault_already_cancelled_is_recorded_as_the_fault(
+        self, running_rig: tuple[_ManagerRig, Any, Any]
+    ) -> None:
+        """Pinned on purpose: the loop is ALREADY dead when the operator cancels.
+
+        The fault cancelled the job's waiter first — the adapter's shutdown
+        event was set by the dying loop — so the job was ended by the fault,
+        and the record says so even though an operator cancel arrived after.
+        The cancel itself still succeeds and the job is CANCELLED either way;
+        only the cause names the fault that got there first. This is the one
+        case where an operator's cancel does not read as theirs, so it is a
+        test rather than a surprise.
+        """
+        rig, task, meta = running_rig
+        await rig.crash_loop()
+        assert await rig.loop_fault() is not None, "fixture: the loop did not crash"
+
+        cancelled = await rig.manager.cancel_job("j1", source="operator")
+        await _until_task_settled(task)
+
+        assert cancelled is True, "the operator's cancel did not succeed"
+        assert meta.status is DaemonJobStatus.CANCELLED
+        assert meta.terminal_reason == "conductor_fault", (
+            "a job the fault had already cancelled is recorded as an operator"
+            f" cancel: terminal_reason={meta.terminal_reason!r}"
+        )
+        # The cause survives WHOLE, in the metadata, the live state and the
+        # registry: a reason without its message would silence `mzt status`
+        # while `mzt errors` still showed one.
+        assert "Conductor fault" in (meta.error_message or ""), (
+            "the operator's later cancel erased the fault's message:"
+            f" error_message={meta.error_message!r}"
+        )
+        live = rig.manager._live_states.get("j1")
+        if live is not None:
+            assert live.terminal_reason == "conductor_fault"
+            assert "Conductor fault" in (live.error_message or "")
+        record = await rig.manager._registry.get_job("j1")
+        assert record is not None
+        assert record.terminal_reason == "conductor_fault", (
+            f"the registry lost the cause: {record.terminal_reason!r}"
+        )
+
     async def test_resume_refused_while_loop_is_faulted(
         self, running_rig: tuple[_ManagerRig, Any, Any]
     ) -> None:
@@ -1216,8 +1367,8 @@ class TestCancelledByTheLoopFault:
             f"resume after the loop died unrequested answered {response.status!r}:"
             f" {response.message!r}"
         )
-        assert "Conductor fault" in (response.message or "")
-        assert "restart" in (response.message or "")
+        assert _says(response.message or "", "Conductor fault"), response.message
+        assert _says(response.message or "", "restart the conductor"), response.message
 
     async def test_resume_accepted_again_once_a_healthy_loop_exists(
         self, running_rig: tuple[_ManagerRig, Any, Any]
