@@ -405,7 +405,7 @@ Marianne conductor is running (PID 12345)
   Version: 0.1.0
 ```
 
-Readiness shows `[+] ready` when the conductor is accepting jobs, or `[-] not_ready` when under pressure, shutting down, experiencing elevated failure rates, or notification delivery is degraded.
+Readiness shows `[+] ready` when the conductor is accepting jobs, or `[-] not_ready` when under pressure, shutting down, experiencing elevated failure rates, notification delivery is degraded, or the baton event loop has stopped without a shutdown request (GH #624). In that last case nothing dispatches until the conductor service is restarted, and the panel prints the reason instead of `Accepting work`.
 
 ### Conductor Logs
 
@@ -461,7 +461,7 @@ IPC: `daemon.orchestra.snapshot` (fleet now plus recent beats),
 The `daemon.health` and `daemon.ready` IPC methods are available for integration with external monitoring. They are used internally by `mzt conductor-status`:
 
 - **Liveness** (`daemon.health`): Returns OK if the conductor can execute the handler — minimal cost, no resource checks.
-- **Readiness** (`daemon.ready`): Returns `ready` when memory is within limits, failure rate is normal, notifications are functional, and the conductor is not shutting down. Its `in_flight` list names every musician still executing (`job_id`, `sheet_num`, `instrument`, `model`, `elapsed_seconds`) — including the sheets of jobs paused at a boundary whose pause has not settled, which is what a graceful drain waits on while `running_jobs` reads 0 (GH #476).
+- **Readiness** (`daemon.ready`): Returns `ready` when memory is within limits, failure rate is normal, notifications are functional, the conductor is not shutting down, and its baton event loop is alive (`baton_loop_alive`). When it is not, `not_ready_reason` says why in one line — what failed, why, what to do (GH #624). Its `in_flight` list names every musician still executing (`job_id`, `sheet_num`, `instrument`, `model`, `elapsed_seconds`) — including the sheets of jobs paused at a boundary whose pause has not settled, which is what a graceful drain waits on while `running_jobs` reads 0 (GH #476).
 
 ## Conductor Clones
 

@@ -2893,6 +2893,16 @@ class BatonAdapter:
                 return_when=asyncio.FIRST_COMPLETED,
             )
             if self._shutdown_event.is_set() and not event.is_set():
+                # GH #624: the shutdown event is also set when the loop ENDED
+                # WITHOUT a shutdown request (see ``run``'s ``finally``). Say
+                # which one won. One text for both told the operator a shutdown
+                # was in progress when in fact the conductor had faulted — and
+                # that text is what the manager logs as the cancel reason.
+                if self._loop_fault is not None:
+                    raise asyncio.CancelledError(
+                        f"conductor fault while waiting for job '{job_id}':"
+                        f" {self._loop_fault}"
+                    )
                 raise asyncio.CancelledError(
                     f"baton adapter shutting down while waiting for job '{job_id}'"
                 )

@@ -4264,6 +4264,24 @@ class JobManager:
                 status="rejected",
                 message="Daemon is shutting down",
             )
+        # GH #624: while the baton event loop is down, a resume is accepted
+        # and then cancelled at once — the adapter's shutdown event is still
+        # set — so `mzt resume` answered "Job resume queued" and continued
+        # nothing, every time. Refuse, and say what does work: the conductor
+        # has to be restarted first. Keyed on the fault, not on the job's
+        # CANCELLED status, so an ordinary cancelled job still resumes.
+        loop_fault = self.baton_loop_fault
+        if loop_fault is not None:
+            from marianne.daemon.health import conductor_fault_notice
+
+            return JobResponse(
+                job_id=job_id,
+                status="rejected",
+                message=(
+                    "Cannot resume while the conductor is faulted. "
+                    f"{conductor_fault_notice(loop_fault)}"
+                ),
+            )
         meta = self._job_meta.get(job_id)
         if meta is None:
             raise JobSubmissionError(f"Score '{job_id}' not found")
@@ -6510,15 +6528,41 @@ class JobManager:
                             job_id=job_id,
                         )
                     elif meta.status != DaemonJobStatus.CANCELLED:
-                        await self._set_job_status(
-                            job_id,
-                            DaemonJobStatus.CANCELLED,
-                        )
+                        # GH #624: a job cancelled because the baton event
+                        # loop ended WITHOUT a shutdown request was recorded
+                        # as an ordinary cancellation — no cause, no message —
+                        # so `mzt status` showed a job the operator never
+                        # cancelled. Record WHY. This branch runs only for a
+                        # status that is NOT yet CANCELLED: cancel_job()
+                        # sets CANCELLED in the same step as task.cancel(),
+                        # before this arm can run, so an operator cancel
+                        # never reaches here — pinned by the over-labelling
+                        # control in tests/test_baton_loop_survives_624.py. A
+                        # conductor shutdown is not a fault (loop_fault None).
+                        loop_fault = self.baton_loop_fault
+                        if loop_fault is not None:
+                            from marianne.daemon.health import (
+                                CONDUCTOR_FAULT,
+                                conductor_fault_notice,
+                            )
+
+                            await self._set_job_status(
+                                job_id,
+                                DaemonJobStatus.CANCELLED,
+                                error_message=conductor_fault_notice(loop_fault),
+                                terminal_reason=CONDUCTOR_FAULT,
+                            )
+                        else:
+                            await self._set_job_status(
+                                job_id,
+                                DaemonJobStatus.CANCELLED,
+                            )
                     cancel_reason = str(cancel_exc) if str(cancel_exc) else "unknown"
                     _logger.error(
                         "job.cancelled_during_execution",
                         job_id=job_id,
                         reason=cancel_reason,
+                        terminal_reason=meta.terminal_reason,
                     )
                     raise
 

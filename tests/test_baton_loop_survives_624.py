@@ -1070,6 +1070,24 @@ class TestRequestedShutdownIsNotAFault:
             f"readiness grew unexpected keys: {sorted(keys - _PRE_EXISTING_READINESS_KEYS)}"
         )
 
+    def test_daemon_guide_names_a_dead_loop_among_the_not_ready_causes(self) -> None:
+        """The operator's guide must not conclude a faulted conductor is ready.
+
+        ``docs/daemon-guide.md`` states, as a closed list, when readiness is
+        `not_ready` and when `daemon.ready` returns `ready`. The baton loop
+        dying is a fifth cause; a list that omits it reads as a contract the
+        code no longer keeps. Pin, not red evidence: a control against the doc
+        and the code drifting apart again.
+        """
+        doc = Path(__file__).parent.parent / "docs" / "daemon-guide.md"
+        text = doc.read_text(encoding="utf-8")
+        for needle in (
+            "baton event loop has stopped without a shutdown request",
+            "`baton_loop_alive`",
+            "`not_ready_reason`",
+        ):
+            assert needle in text, f"docs/daemon-guide.md no longer names {needle!r}"
+
 
 # ---------------------------------------------------------------------------
 # Behaviour 3 — the cancellation records the cause; resume is honest

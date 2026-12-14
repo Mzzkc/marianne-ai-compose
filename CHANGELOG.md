@@ -66,6 +66,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   profile sets a profile-wide clock. Existing relative and wall-clock clamps
   retain their meaning.
 
+- **The baton event loop survives one failing event handler (GH #624).** An exception raised while
+  the adapter handled one event used to end the whole event loop: every running job was cancelled,
+  nothing dispatched again, and the conductor kept reporting `Ready · Accepting work`. The handler
+  of each event is now guarded on its own. A failure is logged at error with its traceback and the
+  event type (`adapter.event_handler_failed`), the failed event is dropped, and the loop goes on to
+  the next event. A handler that fails the same way repeatedly is not retried in a hot loop: after
+  `_HANDLER_FAILURE_SKIP_THRESHOLD` (8) consecutive failures, further events of that failing type
+  are skipped and logged at warning with the running count (`adapter.event_handler_skipped`) until
+  a success of that same type clears the bound; other event types are still handled. The guard
+  covers the handler only — a fault in the per-event bookkeeping after it can still end the loop,
+  which is what the next two entries make visible and recoverable.
+- **A dead event loop is reported, and the conductor stops saying it is Ready (GH #624).** When the
+  baton loop ends without a shutdown request it is logged at error with its exception
+  (`manager.baton_loop_ended_unexpectedly`, `manager.baton_loop_fault`), and the conductor is no
+  longer ready: `daemon.ready` gains two additive keys, `baton_loop_alive` and `not_ready_reason`,
+  and `mzt conductor-status` prints the reason instead of `Accepting work`. Nothing restarts the
+  loop — a restart would re-run the initial dispatch and would mask a deterministic fault by
+  retrying it. Restart the conductor service when no jobs are running.
+- **Jobs cancelled by a conductor fault say so, and `mzt resume` stops pretending (GH #624).** A
+  job cancelled because the loop died was recorded as an ordinary cancellation — no cause, no
+  message — so `mzt status` showed a job the operator never cancelled. It is now recorded with
+  `terminal_reason: conductor_fault` and an error message that names the fault; an operator cancel
+  is not labelled this way. `mzt resume` of such a job in the same conductor used to answer
+  `Job resume queued` and then cancel it again at once, so it reported success and continued
+  nothing, every time. It is now refused with the reason, and succeeds after the conductor service
+  is restarted.
 
 ### Added
 - **Loop iteration cap from a prompt variable (GH #568).** A loop's `max_iterations` — and its `count` — may be a quoted reference to one `prompt.variables` entry, `max_iterations: '{{ max_passes }}'` (dotted `{{ book.count }}` allowed), resolved when the score loads, before the loop model validates, to an integer; the variable must be an integer or a string of ASCII digits in `1`-`10000` (surrounding whitespace and leading zeroes are ignored; signs are refused), and the reference must be bare — no filters or arithmetic. An undeclared name, a non-integer or an out-of-range value is a new coded error, **V351** — one issue per failing loop and field, `metadata.span` the loop key as written — instead of a pydantic `int_parsing` trace. Literal caps and `cost_limit_usd` are unchanged (a literal `count` still has no upper bound), and the field types stay `int`: the baton sees a resolved cap exactly as a literal one. The cap is fixed per run: `mzt run --var` merges after it is resolved and cannot change it, while `until`'s `var.x` expressions still read `--var`, whose values are strings and must be compared as text. The #569 fan-out resolver was generalised to one `resolve_variable_integer` (bound, noun, check) shared by the fan-out width and both loop fields, with the fan-out contract byte-identical.
