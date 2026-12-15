@@ -83,6 +83,58 @@ def test_a_zone_abbreviation_nobody_can_resolve_means_the_time_is_not_trusted(su
     assert wait(MESSAGE + suffix, "+08:00") == RECHECK
 
 
+# --- The same message means the same thing on every machine -----------------
+
+# 07:34:25 read in each zone, seen from OBSERVED (19:53:17 UTC the day
+# before). EST, MST and HST are fixed offsets (UTC-5, -7, -10). CET, MET, EET
+# and WET follow European summer time; in December they are UTC+1, +1, +2, +0.
+_LEGACY_ABBREVIATIONS = [
+    (" EST", 60068),
+    (" (EST)", 60068),
+    (" MST", 67268),
+    (" (HST)", 78068),
+    (" CET", 38468),
+    (" (MET)", 38468),
+    (" EET", 34868),
+    (" (WET)", 42068),
+]
+_LEGACY_NAMES = frozenset({"EST", "MST", "HST", "CET", "MET", "EET", "WET"})
+
+
+@pytest.mark.parametrize(("suffix", "expected"), _LEGACY_ABBREVIATIONS)
+@pytest.mark.parametrize("legacy_names_installed", [True, False])
+def test_a_legacy_zone_abbreviation_does_not_depend_on_the_hosts_zone_files(
+    suffix, expected, legacy_names_installed, monkeypatch
+):
+    """These seven are "backward" names in the tz database, which newer
+    systems ship in a separate package. With it a message was read in the
+    zone; without it a parenthesised one became an unknown clock (a 60-second
+    recheck) and a bare one was ignored, so the profile's clock was used. The
+    meaning of a message must not depend on which packages the host has."""
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    from marianne.core.errors import classifier
+
+    looked_up: list[str] = []
+
+    def host_zone(key: str) -> ZoneInfo:
+        looked_up.append(key)
+        if not legacy_names_installed and key in _LEGACY_NAMES:
+            raise ZoneInfoNotFoundError(key)  # a host without the legacy package
+        return ZoneInfo(key)
+
+    monkeypatch.setattr(classifier, "ZoneInfo", host_zone)
+    assert wait(MESSAGE + suffix, "+08:00") == expected
+    assert not _LEGACY_NAMES.intersection(looked_up)  # never asked of the host
+
+
+def test_summer_time_is_kept_for_the_european_abbreviations():
+    """CET in July is UTC+2: these map to zones, not to fixed offsets."""
+    july = datetime(2026, 7, 8, 19, 53, 17, tzinfo=UTC)
+    # 07:34:25 CEST on 9 July is 05:34:25 UTC: 9h41m08s after `july`.
+    assert wait(STEM + "2026-07-09 07:34:25 CET", "+08:00", july) == 34868
+
+
 def test_fractional_seconds_do_not_hide_the_zone():
     assert wait(STEM + "2026-12-09T07:34:25.123Z", "+08:00") == AS_UTC
 

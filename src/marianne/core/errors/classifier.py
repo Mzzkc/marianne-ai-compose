@@ -49,6 +49,20 @@ _UNRESOLVABLE_ZONE_ABBREVIATIONS = frozenset({
     "CEST", "EEST", "WEST", "JST", "KST", "HKT", "SGT", "AEST", "AEDT", "ACST",
     "ACDT", "AWST", "NZST", "NZDT",
 })
+# Single-word zone names that the tz database keeps only as "backward"
+# compatibility names. Newer systems ship those in a separate package, so
+# `ZoneInfo("EST")` works on one host and not on the next. Each is read here
+# as the zone it has always meant, so a message means the same everywhere:
+# three fixed offsets, and four that follow European summer time.
+_LEGACY_ZONE_NAMES: dict[str, tzinfo | str] = {
+    "EST": timezone(timedelta(hours=-5)),
+    "MST": timezone(timedelta(hours=-7)),
+    "HST": timezone(timedelta(hours=-10)),
+    "CET": "Europe/Brussels",
+    "MET": "Europe/Brussels",
+    "EET": "Europe/Athens",
+    "WET": "Europe/Lisbon",
+}
 # An offset glued to the time ("07:34:25+08:00", "+0800", "+8") ...
 _BARE_OFFSET = re.compile(r"([+-])(\d{1,2})(?::?(\d{2}))?")
 # ... or after a UTC/GMT prefix, which may follow a space ("UTC+8").
@@ -102,9 +116,12 @@ def _zone_in_text(tail: str) -> tuple[tzinfo | None, bool]:
         return _fixed_offset(offset), True
     if token in _UNRESOLVABLE_ZONE_ABBREVIATIONS:
         return None, True
+    legacy = _LEGACY_ZONE_NAMES.get(token)
+    if isinstance(legacy, tzinfo):
+        return legacy, True
     if _TZ_KEY.fullmatch(token) or (token.isupper() and token.isalpha()):
         try:
-            return ZoneInfo(token), True
+            return ZoneInfo(legacy or token), True
         except (KeyError, ValueError, OSError):
             # Shaped like a tz key and not one. In parentheses it was meant as
             # a zone; a bare capitalised word (API, OK, N/A) was not.
