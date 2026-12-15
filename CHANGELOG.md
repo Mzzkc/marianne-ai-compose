@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Persistent-agent cadenza completion gate binds the current run, and all 99 shipped scores are regenerated (GH #633).** Both the `01-task-board.md` evidence check and the `02-status.md` check in the compiler's cadenza completion validator (`evidence_binds_here` and `status_ok`) now require the run's exact boundary-delimited absolute artifact path (`{workspace}/cycle-state/...`) with the artifact present on disk, rejecting relative paths and prior-engagement workspace paths even after this run has written its report. All 99 persistent-agent scores in `plugins/marianne/agent-scores/` are regenerated against the updated validator, the package README lists validator changes as a regeneration trigger, and contract tests verify `roster.yaml` hashes plus generated-equals-generator parity against the pinned compiler.
+
 - **A legacy zone abbreviation in a reset message is read on hosts that
   lack the name (GH #608).** `EST`, `MST`, `HST`, `CET`, `MET`, `EET` and
   `WET` are "backward" names in the tz database, which newer systems ship in
