@@ -86,7 +86,9 @@ REA keeps analysis state (an opened target persists across calls), and the
 pool gives every musician on the conductor one shared upstream session, so
 that state is shared too: a sheet that opens a target closes it
 (`close_binary`, keeping `snapshot_path` if the analysis must survive) before
-it ends. `mzt doctor` runs REA's own read-only `rea doctor --json` for each
+it ends. Doctor provider gaps remain warnings (exit 0 when otherwise ready);
+readiness errors exit 1 with remedies, also in JSON `ready`/`errors`.
+`mzt doctor` runs REA's own read-only `rea doctor --json` for each
 such entry and reports its toolchain gaps in REA's words; it never installs.
 `examples/engineering/artifact-analysis.yaml` is the shipped score that uses
 this entry: one analyst sheet holds the technique, exports REA's evidence

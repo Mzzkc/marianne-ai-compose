@@ -48,7 +48,7 @@ Before running a score, ensure you have:
 
 1. **Marianne installed**: `./setup.sh` or `pip install -e .`
 2. **The conductor can start**: `mzt start` should succeed
-3. **At least one execution-ready instrument**: run `mzt doctor` and `mzt instruments list`
+3. **At least one execution-ready instrument**: run `mzt doctor` and `mzt instruments list`. Doctor exits 1 for readiness errors (with a remedy for each), and 0 for warnings alone. `mzt doctor --json` carries the same verdict as `ready` and the remedies as `errors`.
 
 `hello-setup` can discover a free, local, or paid instrument for the first run.
 For a custom score, choose an instrument that `mzt instruments list` reports as
@@ -468,7 +468,7 @@ mzt dashboard --port 3000
 
 ### Score Won't Start
 
-1. Run `mzt doctor` to check your environment
+1. Run `mzt doctor` to check your environment; follow its error remedies until it exits 0
 2. Check config: `mzt validate config.yaml`
 3. Verify your instrument is available: `mzt instruments list`
 

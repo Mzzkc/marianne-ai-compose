@@ -927,6 +927,7 @@ def doctor(
     Validates Python version, Marianne installation, conductor status,
     available instruments, safety configuration, and storage hygiene.
     Use this after installation to verify everything is set up correctly.
+    Exits 1 when not ready; warnings alone exit 0. JSON includes ready and errors.
     """
     out = default_console
 
@@ -942,10 +943,13 @@ def doctor(
         "name": "Python",
         "status": "ok" if py_ok else "error",
         "detail": py_version,
-        "hint": "Python 3.11+ required" if not py_ok else None,
+        "hint": "Upgrade to Python 3.11+ and reinstall Marianne under that interpreter"
+        if not py_ok else None,
     })
     if not py_ok:
-        errors.append("Python 3.11+ required")
+        errors.append(
+            "Python 3.11+ required. Upgrade Python and reinstall Marianne under that interpreter."
+        )
 
     # --- Marianne version ---
     checks.append({
@@ -1084,6 +1088,7 @@ def doctor(
         from marianne.cli.commands.instruments import live_failure, live_probe
 
         live_ready = 0
+        live_failures: list[str] = []
         for row in instrument_results:
             if row["probe"] != "ready" or not row["execution_ready"]:
                 continue
@@ -1099,10 +1104,15 @@ def doctor(
             mode, reason = live_failure(report) or ("plain", "unknown")
             row["detail"] = f"{row['detail']} — live {mode} probe failed: {reason}"
             warnings.append(f"Instrument {profile.name} failed its live {mode} probe ({reason})")
+            live_failures.append(
+                f"{profile.name}: live {mode} probe failed ({reason}). "
+                "Correct this CLI's credentials or model/provider configuration for the "
+                f"reported failure, then verify with `mzt instruments check {profile.name} --live`."
+            )
         if ready_count and live_ready == 0:
             errors.append(
                 "No instrument passed its live probe: every ready instrument failed "
-                "a real prompt. Run `mzt instruments check <name> --live` for detail."
+                "a real prompt. " + " ".join(live_failures)
             )
 
     # "Marianne is ready" means a score can run: at least one agent instrument
@@ -1110,9 +1120,8 @@ def doctor(
     # `doctor` used to say "ready" on a fresh install with none (GH #447).
     if ready_count == 0:
         errors.append(
-            "No runnable instrument: nothing on PATH and no local server serving "
-            "its model. Install one agent CLI (e.g. claude-code, codex-cli, "
-            "opencode) or pull the local model `mzt instruments check ollama` names."
+            "No runnable agent instrument is available. Install and authenticate an agent CLI: "
+            "`npm install -g @openai/codex`, then `codex login`."
         )
 
     # --- Safety checks ---
@@ -1179,6 +1188,8 @@ def doctor(
         _claude_user_settings_path(), disabled=_claude_code_hooks_disabled(),
     )
 
+    ready = not errors
+
     # --- JSON output ---
     if json:
         result: dict[str, Any] = {
@@ -1202,9 +1213,11 @@ def doctor(
             + sum(1 for row in provider_checks if row["status"] != "ok")
             + (1 if musician_hooks["status"] != "ok" else 0),
             "errors_count": len(errors),
+            "ready": ready,
+            "errors": errors,
         }
         out.print_json(json_mod.dumps(result))
-        return
+        raise typer.Exit(0 if ready else 1)
 
     # --- Rich output ---
     out.print()
@@ -1327,6 +1340,12 @@ def doctor(
             "(see docs/instrument-guide.md).[/dim]"
         )
 
+    if errors:
+        out.print()
+        out.print("  [bold]Errors:[/bold]")
+        for error in errors:
+            out.print(f"  ✗ {error}", markup=False)
+
     # Summary
     out.print()
     total_warnings = len(warnings)
@@ -1349,6 +1368,7 @@ def doctor(
         )
 
     out.print()
+    raise typer.Exit(0 if ready else 1)
 
 
 def _status_icon(status: str) -> str:

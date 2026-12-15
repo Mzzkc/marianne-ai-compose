@@ -21,6 +21,35 @@ from marianne.instruments.availability import ProfileProbe
 runner = CliRunner()
 
 
+@pytest.fixture(autouse=True)
+def _local_agent_profiles():
+    """Default success cases have a deterministic runnable agent, never host CLIs.
+
+    Tests for no agents, unsupported execution and rate limits override these
+    boundaries explicitly. Keep the real availability probe for PATH assertions.
+    """
+    from marianne.core.config.instruments import (
+        CliCommand, CliOutputConfig, CliProfile, InstrumentProfile,
+    )
+
+    def profile(name, raw=False):
+        return InstrumentProfile(
+            name=name, display_name=name, kind="cli", raw_prompt=raw,
+            cli=CliProfile(command=CliCommand(executable="test-agent", required_env=[]),
+                           output=CliOutputConfig(format="text")),
+        )
+
+    with (
+        patch("marianne.cli.commands.doctor._get_all_profiles", return_value={
+            "claude-code": profile("claude-code"), "cli": profile("cli", raw=True),
+        }),
+        patch("shutil.which", return_value="/usr/bin/test-agent"),
+        patch("marianne.cli.commands.doctor._last_conductor_reload", return_value=None),
+        patch("marianne.cli.commands.doctor._active_rate_limited_instruments", return_value={}),
+    ):
+        yield
+
+
 # ---------------------------------------------------------------------------
 # Basic command registration
 # ---------------------------------------------------------------------------
@@ -133,8 +162,8 @@ class TestDoctorInstrumentChecks:
             patch("shutil.which", return_value=None),
         ):
             result = runner.invoke(app, ["doctor"])
-            assert result.exit_code == 0
-            # Should still succeed — missing optional instruments are warnings
+            assert result.exit_code == 1
+            # No runnable agent remains; optional gaps alone are covered separately.
 
 
 # ---------------------------------------------------------------------------
@@ -275,7 +304,7 @@ class TestDoctorJsonOutput:
         ):
             result = runner.invoke(app, ["doctor", "--json"])
 
-        assert result.exit_code == 0
+        assert result.exit_code == 1
         data = json.loads(result.stdout)
         instrument = data["instruments"][0]
         assert instrument["name"] == "antigravity"
@@ -323,7 +352,7 @@ class TestDoctorJsonOutput:
         ):
             result = runner.invoke(app, ["doctor", "--json"])
 
-        assert result.exit_code == 0
+        assert result.exit_code == 1
         data = json.loads(result.stdout)
         instrument = data["instruments"][0]
         assert instrument["name"] == "gemini-cli"
@@ -431,7 +460,7 @@ class TestDoctorJsonOutput:
         ):
             result = runner.invoke(app, ["doctor", "--json"])
 
-        assert result.exit_code == 0
+        assert result.exit_code == 1
         data = json.loads(result.stdout)
         instrument = data["instruments"][0]
         assert instrument["name"] == "custom-gemini-wrapper"

@@ -145,6 +145,10 @@ prompt:
 
     Run `mzt doctor` and capture its full output. Parse the instrument list
     and availability flags. Compare to the catalog's `instruments:` section.
+    Doctor exits 1 when not ready and 0 for warnings alone. Exit 1 with a
+    not-ready summary is still a valid census: retain its full output and record
+    the readiness status with the census. Other failures (no report, invocation
+    errors, unexpected exits) must be reported as probe failures, never hidden.
 
     Run:
     ```bash

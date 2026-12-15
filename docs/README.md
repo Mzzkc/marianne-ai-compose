@@ -319,7 +319,7 @@ pip install -e .
 
 ```bash
 mzt --version
-mzt doctor                  # Check Python, conductor, instruments
+mzt doctor                  # Exit 1 if not ready; warnings alone exit 0
 mzt instruments list        # See available instruments
 ```
 
@@ -332,7 +332,7 @@ mzt instruments list        # See available instruments
 | Command | Purpose |
 |---------|---------|
 | `mzt init [path]` | Scaffold a new project with a starter score |
-| `mzt doctor` | Check environment health |
+| `mzt doctor` | Check environment health; exit 1 for errors, 0 for warnings alone; `--json` includes `ready` and `errors` |
 | `mzt validate <score>` | Validate a score configuration |
 
 ### Jobs

@@ -5,8 +5,9 @@ profile. By the end, you will have a working YAML profile that lets Marianne
 execute scores through your tool — complete with output parsing, error detection,
 and cost tracking.
 
-**Prerequisites:** A working Marianne installation (`mzt doctor` passes) and a
-CLI tool you want to integrate.
+**Prerequisites:** A working Marianne installation (`mzt doctor` exits 0; warnings
+alone are allowed, errors exit 1 with remedies; `--json` exposes `ready` and
+`errors`) and a CLI tool you want to integrate.
 
 ---
 

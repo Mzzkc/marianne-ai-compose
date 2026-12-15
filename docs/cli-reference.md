@@ -1185,6 +1185,20 @@ mzt diagnose my-job -w ./workspaces/my-job
 
 ---
 
+### `mzt compose`
+
+The compose system (intent in, running scores out) is **planned and not built**.
+The command remains discoverable under **Planned** in `mzt --help`, outside
+Getting Started so first-run users reach working commands. Invoking it exits
+**1**; `mzt compose --help` exits **0** and explains the working routes.
+
+Today, use the **composing skill** in the Marianne plugin to design scores from
+intent, or start with `examples/engineering/lovable-generator.yaml` and
+`examples/engineering/design-to-orchestra.yaml`. Use **`mzt compile` for agent
+configs** (see [Compile Reference](compile-reference.md)).
+
+---
+
 ### `mzt doctor`
 
 Check Marianne environment health.
@@ -1202,6 +1216,14 @@ Validates that your environment is ready to run Marianne scores. Checks Python v
 | `--json` | | false | Output results as JSON |
 | `--clean` | | false | Delete storage-hygiene findings after explicit confirmation |
 | `--live` | | false | Also run `instruments check --live` on every ready agent instrument. A failed probe becomes a warning naming the mode and classification; no instrument passing is an error. Spends model calls; use it after installing or upgrading a CLI, or before a long run |
+
+`mzt doctor` exits **1** when it reports “Marianne is not ready” (one or more
+errors), and **0** when ready, including warnings alone. Each error includes a
+clearing command or step. `--json` uses the same exit code and adds `ready`
+(boolean) and `errors` (remedy-bearing strings) alongside `errors_count`;
+`ready` is true exactly when `errors_count` is zero. `--clean` still asks for
+confirmation before deleting storage findings; cleanup does not clear unrelated
+readiness errors.
 
 #### Checks Performed
 

@@ -236,9 +236,15 @@ pipeline.resolve_instruments(agent_def, defaults)
 ## Relationship to mzt compose
 
 `mzt compile` is the batch/programmatic path. It reads a config file and
-produces scores today. `mzt compose` is design intent for an interactive path
-that will walk composers through goal definition, codebase analysis, and score
-generation with review checkpoints.
+produces scores today from agent configs. The `mzt compose` system is planned
+and not built: invoking it exits 1, while `--help` exits 0. It appears under
+Planned, outside Getting Started. Its intended interactive path will walk
+composers through goal definition, codebase analysis, and score generation with
+review checkpoints.
+
+For intent-to-score work today, use the composing skill in the Marianne plugin,
+or the shipped `examples/engineering/lovable-generator.yaml` and
+`examples/engineering/design-to-orchestra.yaml` examples.
 
 The intended compose implementation should reuse the compilation pipeline, but
 current operational documentation should use `mzt compile` when it needs a

@@ -87,6 +87,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   modelled: each route still finds a shared limit by its own first refused
   request.
 
+- **Truthful doctor and compose results (GH #635 items 1–2).** `mzt doctor`
+  exits 1 for readiness errors and 0 for warnings alone, prints recovery steps,
+  and includes `ready` and `errors` in JSON. The planned, unbuilt `mzt compose`
+  exits 1 and moves from Getting Started to Planned. Its help points to the
+  plugin composing skill, the shipped lovable-generator and design-to-orchestra
+  examples, and `mzt compile` for agent configs.
+
 - **A legacy zone abbreviation in a reset message is read on hosts that
   lack the name (GH #608).** `EST`, `MST`, `HST`, `CET`, `MET`, `EET` and
   `WET` are "backward" names in the tz database, which newer systems ship in

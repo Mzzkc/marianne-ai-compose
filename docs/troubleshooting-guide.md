@@ -126,6 +126,14 @@ Checks that your Marianne installation and dependencies are correctly configured
 mzt doctor
 ```
 
+`mzt doctor` exits **1** when it reports “Marianne is not ready” (one or more
+errors), and **0** when ready, including warnings alone. Each error includes a
+clearing command or step. `--json` uses the same exit code and adds `ready`
+(boolean) and `errors` (remedy-bearing strings) alongside `errors_count`;
+`ready` is true exactly when `errors_count` is zero. `--clean` still asks for
+confirmation before deleting storage findings; cleanup does not clear unrelated
+readiness errors.
+
 **What it checks:**
 - Python version compatibility
 - Required packages installed
