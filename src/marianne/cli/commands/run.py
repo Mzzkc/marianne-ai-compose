@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, NoReturn
 
 import typer
 import yaml
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
@@ -683,7 +684,9 @@ def render_submit_result(
             )
             # The result carries `fresh`, so the "already running" hint is the
             # one this submission earned, with no extra argument to pass.
-            output_error(rejection, hints=_rejection_hints(result.message, fresh=result.fresh))
+            output_error(
+                escape(rejection), hints=_rejection_hints(result.message, fresh=result.fresh),
+            )
             if rejection_followup is not None:
                 rejection_followup()
         raise typer.Exit(1)

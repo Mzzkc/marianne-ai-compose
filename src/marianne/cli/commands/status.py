@@ -29,6 +29,7 @@ from typing import Any, Literal
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.progress import (
     BarColumn,
@@ -2336,10 +2337,12 @@ def _output_status_rich(
 
     # Error/info message
     if job.error_message:
+        # Exception messages may contain paths or text that looks like markup.
+        message = escape(job.error_message)
         if "Recovered from stale" in job.error_message or "ready to resume" in job.error_message:
-            console.print(f"\n[bold cyan]Note:[/bold cyan] {job.error_message}")
+            console.print(f"\n[bold cyan]Note:[/bold cyan] {message}")
         else:
-            console.print(f"\n[bold red]Error:[/bold red] {job.error_message}")
+            console.print(f"\n[bold red]Error:[/bold red] {message}")
 
     # Stats — compact line combining timing and execution stats
     _render_compact_stats(job)

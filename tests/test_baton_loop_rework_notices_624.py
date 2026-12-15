@@ -120,8 +120,10 @@ async def test_job_status_renders_the_faults_bracketed_path_literally(
 
 @pytest.mark.parametrize("consumer", ["resume", "submit"])
 async def test_admission_refusal_renders_bracketed_fault_literally(
-    running_rig: tuple[Any, Any, Any], monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str], consumer: str,
+    running_rig: tuple[Any, Any, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    consumer: str,
 ) -> None:
     import importlib
 
@@ -149,8 +151,12 @@ async def test_admission_refusal_renders_bracketed_fault_literally(
                 await module._resume_job("j1", None, False, False, False, False, False)
             else:
                 module = importlib.import_module("marianne.cli.commands.run")
-                module.render_submit_result(module.SubmitResult(
-                    status=module.SubmitStatus.REJECTED, message=refusal.message), json_output=False)
+                module.render_submit_result(
+                    module.SubmitResult(
+                        status=module.SubmitStatus.REJECTED, message=refusal.message
+                    ),
+                    json_output=False,
+                )
         assert result.value.exit_code == 1
     except MarkupError as exc:
         pytest.fail(f"{consumer} fault refusal was parsed as markup: {exc}")

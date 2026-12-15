@@ -24,6 +24,7 @@ import asyncio
 from pathlib import Path
 
 import typer
+from rich.markup import escape
 
 from marianne.core.logging import get_logger
 
@@ -194,7 +195,7 @@ async def _resume_job(
                     ]
                 )
                 output_error(
-                    message or f"Resume rejected for score '{job_id}'",
+                    escape(message or f"Resume rejected for score '{job_id}'"),
                     hints=hints,
                 )
                 raise typer.Exit(1)

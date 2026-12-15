@@ -89,10 +89,9 @@ async def test_alternating_failures_of_two_types_are_each_bounded(
 ) -> None:
     """Two types, each failing EVERY time, alternating in the inbox.
 
-    With one shared counter, each type is invoked once and then both are
-    skipped — after ONE failure apiece — because the shared count passes
-    the bound after 9 total failures. Each handler has failed at most 5
-    times, but neither will ever be invoked again.
+    With the shared counter/last-type pair, alternating failures change the
+    last failed type on every occurrence, so neither type is ever skipped.
+    Each must exhaust only its own allowance before subsequent events skip.
 
     The contract is per type, "a handler that fails the same way
     repeatedly ... invoked at most (threshold + 1) times in a row".
