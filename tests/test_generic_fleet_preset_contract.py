@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -11,12 +12,21 @@ import yaml
 from jinja2 import Environment
 
 try:
+    from marianne_compiler.agent_package import generate_agent_package
     from marianne_compiler.pipeline import CompilationPipeline
     from marianne_compiler.presets import load_builtin_preset, prepare_builtin_preset
 except ModuleNotFoundError as exc:
     if exc.name != "marianne_compiler":
         raise
+    if os.environ.get("MARIANNE_REQUIRE_COMPILER") == "1":
+        # CI sets this: a checkout that lost the `compiler` submodule must turn
+        # the drift gate red, never silently skip it (GH #633).
+        raise RuntimeError(
+            "MARIANNE_REQUIRE_COMPILER=1 but marianne_compiler is not importable: "
+            "check out the `compiler` submodule and put compiler/src on PYTHONPATH"
+        ) from exc
     pytestmark = pytest.mark.skip(reason="marianne_compiler is an optional submodule package")
+    generate_agent_package = None
     CompilationPipeline = None
     load_builtin_preset = None
     prepare_builtin_preset = None
@@ -417,14 +427,32 @@ async def test_generic_fleet_cadenza_completion_validation_catches_stale_claim(
     )
 
     result = await engine.run_validations(rules)
+    assert result.all_passed is False
+    error = result.results[0].error_message or ""
+    assert "missing done task-board row" in error
+    assert "02-status.md does not bind bedrock plan" in error
+
+    task_board.write_text(
+        "# Task Board\n\n"
+        "| id | owner | status | task | evidence |\n"
+        "| --- | --- | --- | --- | --- |\n"
+        f"| bedrock-T-002 | bedrock | done | Write cycle plan. | `{plan}` |\n"
+    )
+    status_board.write_text(
+        "# Cohort Status\n\n"
+        f"- {current_utc} bedrock: plan complete for this cycle. Report:\n"
+        f"  `{plan}`.\n"
+    )
+
+    result = await engine.run_validations(rules)
     assert result.all_passed is True, result.results[0].error_message
 
     task_board.write_text(
         "# Task Board\n\n"
         "| id | owner | status | task | evidence |\n"
         "| --- | --- | --- | --- | --- |\n"
-        "| bedrock-T-002 | bedrock | done | Write cycle plan. | `cycle-state/bedrock-plan.md` |\n"
-        "| bedrock-T-002 | bedrock | done | Duplicate row. | `cycle-state/bedrock-plan.md` |\n"
+        f"| bedrock-T-002 | bedrock | done | Write cycle plan. | `{plan}` |\n"
+        f"| bedrock-T-002 | bedrock | done | Duplicate row. | `{plan}` |\n"
     )
     result = await engine.run_validations(rules)
     assert result.all_passed is False
@@ -435,7 +463,7 @@ async def test_generic_fleet_cadenza_completion_validation_catches_stale_claim(
         "# Task Board\n\n"
         "| id | owner | status | task | evidence |\n"
         "| --- | --- | --- | --- | --- |\n"
-        "| T-002 | bedrock | done | Write cycle plan. | `cycle-state/bedrock-plan.md` |\n"
+        f"| T-002 | bedrock | done | Write cycle plan. | `{plan}` |\n"
     )
     result = await engine.run_validations(rules)
     assert result.all_passed is False
@@ -446,7 +474,7 @@ async def test_generic_fleet_cadenza_completion_validation_catches_stale_claim(
         "# Task Board\n\n"
         "| id | owner | status | task | evidence |\n"
         "| --- | --- | --- | --- | --- |\n"
-        "| bedrock-T-002 | bedrock | done | Write cycle plan. | `cycle-state/bedrock-plan.md` |\n"
+        f"| bedrock-T-002 | bedrock | done | Write cycle plan. | `{plan}` |\n"
     )
 
     future_offset = (datetime.now(UTC) + timedelta(hours=2)).isoformat(
@@ -455,7 +483,7 @@ async def test_generic_fleet_cadenza_completion_validation_catches_stale_claim(
     status_board.write_text(
         "# Cohort Status\n\n"
         f"- {future_offset} bedrock: plan complete for this cycle. Report:\n"
-        "  `cycle-state/bedrock-plan.md`.\n"
+        f"  `{plan}`.\n"
     )
     result = await engine.run_validations(rules)
     assert result.all_passed is True, result.results[0].error_message
@@ -470,3 +498,44 @@ async def test_generic_fleet_cadenza_completion_validation_catches_stale_claim(
     )
     result = await engine.run_validations(rules)
     assert result.all_passed is True, result.results[0].error_message
+
+
+@pytest.mark.timeout(120)
+def test_shipped_agent_scores_match_pinned_compiler_generator(tmp_path: Path) -> None:
+    """Shipped persistent-agent package must match the pinned compiler generator (GH #633)."""
+    repo_root = Path(__file__).resolve().parents[1]
+    shipped_dir = repo_root / "plugins" / "marianne" / "agent-scores"
+    techniques_dir = repo_root / "plugins" / "marianne" / "techniques"
+    assert shipped_dir.is_dir(), f"Missing shipped package directory: {shipped_dir}"
+    assert techniques_dir.is_dir(), f"Missing techniques directory: {techniques_dir}"
+
+    regenerated_dir = tmp_path / "agent-scores"
+    generate_agent_package(
+        load_builtin_preset("generic-fleet"),
+        regenerated_dir,
+        techniques_dir=techniques_dir,
+    )
+
+    def _package_files(root: Path) -> dict[str, bytes]:
+        files: dict[str, bytes] = {}
+        for path in sorted(root.rglob("*")):
+            if not path.is_file():
+                continue
+            rel = path.relative_to(root).as_posix()
+            if rel == "README.md":
+                continue
+            files[rel] = path.read_bytes()
+        return files
+
+    shipped_files = _package_files(shipped_dir)
+    regenerated_files = _package_files(regenerated_dir)
+    assert set(shipped_files) == set(regenerated_files)
+    mismatched = [
+        rel
+        for rel in sorted(shipped_files)
+        if shipped_files[rel] != regenerated_files[rel]
+    ]
+    assert not mismatched, (
+        "Shipped plugins/marianne/agent-scores/ differs from compiler generator output: "
+        + ", ".join(mismatched[:10])
+    )
