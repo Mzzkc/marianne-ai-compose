@@ -83,7 +83,7 @@ def conductor_fault_notice(
     return (
         f"Conductor fault: {loop_fault}. "
         f"{consequence}"
-        f"Restart the conductor service{recovery or ' to dispatch again'}."
+        f"Restart the conductor service (mzt restart){recovery or ' to dispatch again'}."
     )
 
 

@@ -702,3 +702,7 @@ mzt stop              # Signal and return immediately (default)
 Budgets must be finite and non-negative; `--wait=0` keeps the default signal-and-return behavior. After signalling, `mzt stop` prints the in-flight sheets the drain will wait on (job, sheet, instrument/model, elapsed) — a job paused at a sheet boundary has its current sheet ended at once, since that sheet re-runs on resume, so only RUNNING jobs hold the drain. If the conductor does not exit within a positive budget, the command exits 1, re-probes the still-draining conductor, and names what it is still waiting on. The drain itself runs up to `shutdown_timeout_seconds` (default 300s) plus a few seconds of teardown; a `--wait` budget at or below that is a bounded poll, not the drain's length. `mzt pause` every active job, then `mzt stop --wait`, is therefore a prompt restart: the paused jobs' unfinished sheets end immediately and re-run after `mzt resume`.
 
 After a `mzt stop`, a fresh `mzt start` supersedes a still-draining conductor: it detects the shutdown state, waits (up to 30s) for the old process to exit, then starts the new one. If the drain exceeds that budget, start exits 1 rather than spawning a second conductor into held locks.
+
+A conductor with a faulted baton loop refuses new submissions (including fleets and recurring scores),
+fleet and schedule resumes, and pending activation with the same cause as readiness. Run `mzt restart`
+to clear the fault, then resume the affected jobs. Resource backpressure remains a separate check.

@@ -2301,8 +2301,39 @@ class JobManager:
             return set()
         return {name for name in missing if name in beside}
 
+    def _conductor_fault_response(
+        self, job_id: str, *, resume: bool = False,
+    ) -> JobResponse | None:
+        """The common dispatch-capability veto for every admission path."""
+        from marianne.daemon.health import conductor_fault_notice, loop_fault_reason
+
+        fault = loop_fault_reason(self.baton_loop_fault)
+        if fault is None:
+            return None
+        return JobResponse(
+            job_id=job_id,
+            status="rejected",
+            message=conductor_fault_notice(
+                fault,
+                consequence=(
+                    "This job cannot be resumed in this conductor. "
+                    if resume else "New work cannot be admitted in this conductor. "
+                ),
+                recovery=", then resume it" if resume else "",
+            ),
+        )
+
+    def _raise_if_conductor_fault(self) -> None:
+        """Recheck after awaited preparation, before a schedule mutation."""
+        refusal = JobManager._conductor_fault_response(self, "")
+        if refusal is not None:
+            raise JobSubmissionError(refusal.message)
+
     async def submit_job(self, request: JobRequest) -> JobResponse:
         """Validate config, create task, return immediately."""
+        refusal = JobManager._conductor_fault_response(self, request.job_id or "")
+        if refusal is not None:
+            return refusal
         if self._shutting_down:
             return JobResponse(
                 job_id="",
@@ -2679,6 +2710,7 @@ class JobManager:
         schedule_admission_claims: list[tuple[str, ...]] = []
 
         def _claim_schedule_admission(schedule_ids: tuple[str, ...]) -> None:
+            JobManager._raise_if_conductor_fault(self)
             if not self._try_reserve_schedule_admission(schedule_ids):
                 joined = ", ".join(repr(value) for value in schedule_ids)
                 raise JobSubmissionError(
@@ -2687,6 +2719,7 @@ class JobManager:
             schedule_admission_claims.append(schedule_ids)
 
         def _probe_schedule_admission(schedule_ids: tuple[str, ...]) -> bool:
+            JobManager._raise_if_conductor_fault(self)
             if not self._schedule_admission_available(schedule_ids):
                 joined = ", ".join(repr(value) for value in schedule_ids)
                 raise JobSubmissionError(
@@ -2772,6 +2805,9 @@ class JobManager:
                 # Serialize only the duplicate-check → insert window to prevent
                 # TOCTOU races between concurrent submissions.
                 async with self._id_gen_lock:
+                    refusal = JobManager._conductor_fault_response(self, job_id)
+                    if refusal is not None:
+                        return refusal
                     # Recheck active metadata after recurrence I/O. The
                     # admission reservation prevents another submitter from
                     # reaching this publication window for the same ID.
@@ -2814,6 +2850,9 @@ class JobManager:
                                 ),
                             )
 
+                    refusal = JobManager._conductor_fault_response(self, job_id)
+                    if refusal is not None:
+                        return refusal
                     registered_at = self._wall_clock()
                     max_wall_seconds = (
                         parsed_config.tick_wall_seconds
@@ -2900,6 +2939,13 @@ class JobManager:
                 if reservation_id is not None:
                     self._release_schedule_lineage(reservation_id)
 
+            refusal = JobManager._conductor_fault_response(self, job_id)
+            if refusal is not None:
+                await self._set_job_status(
+                    job_id, DaemonJobStatus.CANCELLED,
+                    error_message=refusal.message, terminal_reason="conductor_fault",
+                )
+                return refusal
             try:
                 task = asyncio.create_task(
                     self._run_job_task(job_id, request),
@@ -3106,6 +3152,8 @@ class JobManager:
         Called when rate limits expire or are cleared manually.
         Jobs are started in insertion order (FIFO).
         """
+        if JobManager._conductor_fault_response(self, "") is not None:
+            return
         if not self._pending_jobs:
             return
 
@@ -3114,6 +3162,8 @@ class JobManager:
 
         # Copy keys to avoid mutation during iteration
         for job_id in list(self._pending_jobs.keys()):
+            if JobManager._conductor_fault_response(self, job_id) is not None:
+                break
             if not self._backpressure.should_accept_job():
                 break  # Pressure returned — stop starting jobs
 
@@ -3134,6 +3184,9 @@ class JobManager:
                 # Keep the request pending until the fallible status write has
                 # succeeded, then publish the task without another await.
                 await self._set_job_status(job_id, DaemonJobStatus.QUEUED)
+                if JobManager._conductor_fault_response(self, job_id) is not None:
+                    await self._set_job_status(job_id, DaemonJobStatus.PENDING)
+                    break
                 self._pending_jobs.pop(job_id, None)
                 _logger.info(
                     "job.pending_started",
@@ -4019,6 +4072,9 @@ class JobManager:
         self_healing: bool = False,
     ) -> JobResponse:
         """Enable recurring ticks and resume active work when it is paused."""
+        refusal = JobManager._conductor_fault_response(self, job_id, resume=True)
+        if refusal is not None:
+            return refusal
         # A fleet ID resumes the fleet (GH #515): every paused member, then any
         # dependent group that was dropped when a dependency member failed and
         # whose dependencies are success now (the member resubmitted under its
@@ -4043,6 +4099,9 @@ class JobManager:
                 ),
             )
         record = await JobManager._schedule_for_job(self, job_id)
+        refusal = JobManager._conductor_fault_response(self, job_id, resume=True)
+        if refusal is not None:
+            return refusal
         if record is None:
             return await JobManager._resume_active_job(
                 self,
@@ -4121,6 +4180,7 @@ class JobManager:
         resumed_meta: list[JobMeta] = []
 
         def claim(schedule_ids: tuple[str, ...]) -> None:
+            JobManager._raise_if_conductor_fault(self)
             self._claim_lifecycle_admission(claims, schedule_ids)
 
         def capture_authority(current: ScheduleRecord) -> None:
@@ -4189,6 +4249,10 @@ class JobManager:
                     before_mutation=claim,
                     on_authority=capture_authority,
                 )
+                refusal = JobManager._conductor_fault_response(self, job_id, resume=True)
+                if refusal is not None:
+                    await compensate(JobSubmissionError(refusal.message))
+                    return refusal
                 if not resumable:
                     return JobResponse(
                         job_id=job_id,
@@ -4225,6 +4289,11 @@ class JobManager:
             finally:
                 for lineage_id in reversed(lineage_ids):
                     self._release_schedule_lineage(lineage_id)
+        except JobSubmissionError:
+            refusal = JobManager._conductor_fault_response(self, job_id, resume=True)
+            if refusal is not None:
+                return refusal
+            raise
         finally:
             self._release_lifecycle_admission(claims)
             for owned_job_id in reversed(owned_job_ids):
@@ -4271,22 +4340,9 @@ class JobManager:
         # nothing, every time. Refuse, and say what does work: the conductor
         # has to be restarted first. Keyed on the fault, not on the job's
         # CANCELLED status, so an ordinary cancelled job still resumes.
-        from marianne.daemon.health import conductor_fault_notice, loop_fault_reason
-
-        loop_fault = loop_fault_reason(self.baton_loop_fault)
-        if loop_fault is not None:
-
-            return JobResponse(
-                job_id=job_id,
-                status="rejected",
-                message=conductor_fault_notice(
-                    loop_fault,
-                    consequence=(
-                        "This job cannot be resumed in this conductor. "
-                    ),
-                    recovery=", then resume it",
-                ),
-            )
+        refusal = JobManager._conductor_fault_response(self, job_id, resume=True)
+        if refusal is not None:
+            return refusal
         meta = self._job_meta.get(job_id)
         if meta is None:
             raise JobSubmissionError(f"Score '{job_id}' not found")
@@ -4364,6 +4420,9 @@ class JobManager:
                 except Exception:  # noqa: BLE001 — stale task may have errored; its runner recorded it
                     _logger.debug("manager.stale_task_ended_with_error", exc_info=True)
 
+            refusal = JobManager._conductor_fault_response(self, job_id, resume=True)
+            if refusal is not None:
+                return refusal
             # Apply new config path before creating the task (task reads
             # meta.config_path).
             if config_path is not None:
@@ -4371,6 +4430,10 @@ class JobManager:
 
             ws = workspace or meta.workspace
             await self._set_job_status(job_id, DaemonJobStatus.QUEUED)
+            refusal = JobManager._conductor_fault_response(self, job_id, resume=True)
+            if refusal is not None:
+                await self._set_job_status(job_id, pre_resume_status)
+                return refusal
 
             task = asyncio.create_task(
                 self._resume_job_task(
