@@ -26,9 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before it is entered. A sheet compiling under `.marianne-scratch` opens that
   window many times a second; the exception left the stale-check handler, the
   loop ended, and every running job was cancelled while the conductor went on
-  reporting ready. The walk is unchanged; an `OSError` from it now stops that
-  walk and is handed back with the newest write seen so far, instead of
-  propagating. The handler reads each part of the census on its own and in
+  reporting ready (on Python 3.11; from 3.12 `rglob` skips such a directory,
+  and other filesystem errors can still reach it). The walk is unchanged; an
+  `OSError` from it now stops that walk and is handed back with the newest
+  write seen so far, instead of propagating. The handler reads each part of the census on its own and in
   the same order as before (the workspace, the watch-path list, each watched
   root). An interrupted part is logged as
   `adapter.stale_check.census_interrupted` (info); a part that raises anything

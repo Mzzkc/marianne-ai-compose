@@ -4766,11 +4766,11 @@ class BatonAdapter:
         bumps it. The caller already floors the idle clock at dispatch time.
 
         GH #627: this runs on the baton's event loop while musicians build and
-        delete trees under ``.marianne-scratch``. ``Path.rglob`` raises
-        ``FileNotFoundError`` when a directory it has listed is removed before
-        it is entered, and ``is_dir`` raises for a root that cannot be
-        resolved; either one used to leave the stale-check handler and end the
-        loop. The walk itself is unchanged. An ``OSError`` now stops it and is
+        delete trees under ``.marianne-scratch``. On Python 3.11 ``Path.rglob``
+        raises ``FileNotFoundError`` when a directory it has listed is removed
+        before it is entered (3.12 skips it), and ``is_dir`` raises for a root
+        that cannot be resolved; either one used to leave the stale-check
+        handler and end the loop. The walk itself is unchanged. An ``OSError`` now stops it and is
         returned with the newest mtime seen so far, which is then a lower
         bound: the caller must not read an interrupted census as "idle".
         """

@@ -264,6 +264,32 @@ class _RacingScandir(_MidWalk):
         super().__init__(monkeypatch, lambda opened: opened in siblings, remove_the_others)
 
 
+def _interrupt_walk(monkeypatch: pytest.MonkeyPatch, root: Path, after: int = 1) -> list[Path]:
+    """Make the census walk of ``root`` raise ``FileNotFoundError`` after
+    ``after`` entries, as Python 3.11's ``Path.rglob`` does when a directory
+    it has listed is removed before it is entered.
+
+    Python 3.12 skips such a directory without raising, so a real deletion
+    race cannot exercise the guard there; this does, on every version.
+    Returns the list of entries the walk was given before it was cut short.
+    """
+    real = Path.rglob
+    seen: list[Path] = []
+
+    def cut_short(self: Path, pattern: str) -> Iterator[Path]:
+        if self != root:
+            yield from real(self, pattern)
+            return
+        for index, child in enumerate(real(self, pattern)):
+            if index >= after:
+                raise FileNotFoundError(2, "No such file or directory", str(child))
+            seen.append(child)
+            yield child
+
+    monkeypatch.setattr(Path, "rglob", cut_short)
+    return seen
+
+
 def _churning_workspace(ws: Path) -> None:
     """Three sibling build directories, each with a nested file, all old."""
     for name in ("build-a", "build-b", "build-c"):
@@ -274,9 +300,14 @@ def _churning_workspace(ws: Path) -> None:
 class TestIdleCensusSurvivesAVanishingDirectory:
     """GH #627: the census walk is an activity signal and must never raise.
 
-    The walk is the one main always had (``Path.rglob``). A directory removed
-    under it now stops the walk and is reported to the caller with what was
-    seen so far; it no longer propagates.
+    The walk is the one main always had (``Path.rglob``). On Python 3.11 a
+    directory removed under it raises ``FileNotFoundError`` from the walk; on
+    3.12 the walk skips it. Either way nothing propagates: an error stops the
+    walk and is reported to the caller with what was seen so far.
+
+    Two kinds of test, because of that difference. The real-race tests delete
+    directories mid-walk and hold on every Python. The interrupted-walk tests
+    inject the error, so the guard is exercised on every Python too.
 
     Live case 2026-12-14: a sheet compiled in ``.marianne-scratch``. The
     census listed a directory, the compiler removed a child, and the descent
@@ -284,9 +315,11 @@ class TestIdleCensusSurvivesAVanishingDirectory:
     baton loop and cancelled thirty running jobs.
     """
 
-    def test_a_directory_removed_after_its_parent_was_listed_stops_the_walk(
+    def test_a_directory_removed_after_its_parent_was_listed_never_raises(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """The real race, on whatever Python runs this: two listed directories
+        are gone before the walk can enter them."""
         ws = tmp_path / "ws"
         ws.mkdir()
         _churning_workspace(ws)
@@ -296,27 +329,39 @@ class TestIdleCensusSurvivesAVanishingDirectory:
 
         racing = _RacingScandir(monkeypatch, ws / ".marianne-scratch")
 
-        newest, interrupted = BatonAdapter._workspace_census(ws)
+        newest, interrupted = BatonAdapter._workspace_census(ws)  # must not raise
 
-        # The race really happened: two listed directories were gone before
-        # the walk could enter them.
         assert len(racing.removed) == 2
         assert not any(p.exists() for p in racing.removed)
-        # The walk stopped there, said why, and kept what it had seen.
+        # 3.11 reports the walk as cut short; 3.12 skips the gap and finishes.
+        assert interrupted is None or isinstance(interrupted, FileNotFoundError)
+        assert newest >= quiet  # nothing seen was lost
+
+    def test_an_interrupted_walk_reports_its_error_and_what_it_saw(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        (ws / "a.txt").write_text("x")
+        (ws / "b.txt").write_text("x")
+        _backdate(ws, 500.0)
+        whole, none = BatonAdapter._workspace_census(ws)
+        assert none is None and whole > 0.0
+
+        seen = _interrupt_walk(monkeypatch, ws, after=1)
+        newest, interrupted = BatonAdapter._workspace_census(ws)
+
         assert isinstance(interrupted, FileNotFoundError)
-        assert newest == quiet
-        # Quiet again, the walk runs to the end. (The removals themselves
-        # touched the parent directory, so the newest mtime has moved on.)
-        again, whole = BatonAdapter._workspace_census(ws)
-        assert whole is None and again >= quiet
+        assert len(seen) == 1
+        assert newest == seen[0].lstat().st_mtime  # the lower bound it had
 
     async def test_idle_by_an_interrupted_census_is_unknown_not_a_strike(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Everything the walk reached is old, and the walk was cut short by a
-        vanishing directory. That is not evidence of idleness: no strike, no
-        kill, the held strikes untouched, the cadence kept. A vanishing
-        directory is ordinary during a build, so it is logged at info."""
+        """Everything the walk reached is old, and the walk was cut short.
+        That is not evidence of idleness: no strike, no kill, the held strikes
+        untouched, the cadence kept. A vanishing directory is ordinary during
+        a build, so it is logged at info."""
         adapter, ws, scheduled = _setup(
             tmp_path, enabled=True, idle_timeout=60.0, check_interval=10.0
         )
@@ -327,12 +372,11 @@ class TestIdleCensusSurvivesAVanishingDirectory:
         task = _alive_task()
         adapter._active_tasks[_KEY] = task
         _musician_is_alive(adapter)
-        racing = _RacingScandir(monkeypatch, ws / ".marianne-scratch")
+        _interrupt_walk(monkeypatch, ws, after=1)
 
         with structlog.testing.capture_logs() as logs:
             await adapter._handle_stale_check(_stale_check(adapter))
 
-        assert len(racing.removed) == 2
         assert [d for d, e in scheduled if isinstance(e, StaleCheck)] == [10.0]
         assert adapter._stale_idle_strikes[_KEY] == 2
         assert _KEY not in adapter._stale_markers
@@ -342,6 +386,29 @@ class TestIdleCensusSurvivesAVanishingDirectory:
         interrupted = next(e for e in logs if "census_interrupted" in e["event"])
         assert interrupted["extra"]["part"] == "workspace"
         assert interrupted["extra"]["error"].startswith("FileNotFoundError")
+        await _cancel_and_collect(task)
+
+    async def test_a_real_deletion_race_never_leaves_the_handler(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The incident itself, through the handler, on whatever Python runs
+        this: the check returns and schedules exactly one next check."""
+        adapter, ws, scheduled = _setup(
+            tmp_path, enabled=True, idle_timeout=60.0, check_interval=10.0
+        )
+        _churning_workspace(ws)
+        _backdate(ws, _LONG_AGO)
+        adapter._stale_dispatch_time[_KEY] = time.time() - _LONG_AGO
+        task = _alive_task()
+        adapter._active_tasks[_KEY] = task
+        _musician_is_alive(adapter)
+        racing = _RacingScandir(monkeypatch, ws / ".marianne-scratch")
+
+        await adapter._handle_stale_check(_stale_check(adapter))  # must not raise
+
+        assert len(racing.removed) == 2
+        assert [d for d, e in scheduled if isinstance(e, StaleCheck)] == [10.0]
+        assert not task.cancelled()
         await _cancel_and_collect(task)
 
     async def test_the_same_idle_sheet_with_a_whole_census_is_struck(
@@ -377,8 +444,10 @@ class TestIdleCensusSurvivesAVanishingDirectory:
         # check, before the first listing.
         mid = _MidWalk(monkeypatch, lambda opened: opened == ws, shutil.rmtree)
 
-        newest, interrupted = BatonAdapter._workspace_census(ws)
-        assert (newest, type(interrupted)) == (0.0, FileNotFoundError)
+        newest, interrupted = BatonAdapter._workspace_census(ws)  # must not raise
+        assert newest == 0.0
+        # 3.11 reports the listing failure; 3.12 treats the missing root as empty.
+        assert interrupted is None or isinstance(interrupted, FileNotFoundError)
         assert mid.fired_on == ws and not ws.exists()
         assert BatonAdapter._workspace_census(ws) == (0.0, None)  # absent: not an error
 
