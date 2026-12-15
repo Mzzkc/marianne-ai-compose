@@ -706,3 +706,7 @@ After a `mzt stop`, a fresh `mzt start` supersedes a still-draining conductor: i
 A conductor with a faulted baton loop refuses new submissions (including fleets and recurring scores),
 fleet and schedule resumes, and pending activation with the same cause as readiness. Run `mzt restart`
 to clear the fault, then resume the affected jobs. Resource backpressure remains a separate check.
+
+A job cancelled by a conductor fault retains that cause in `mzt status` after restart. Its
+history says to resume when the conductor is ready. Only current readiness and admission
+refusals instruct a restart; the durable cancellation does not demand another restart.

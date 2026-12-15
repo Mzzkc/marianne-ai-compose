@@ -96,7 +96,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the cause. `mzt resume` of such a job in the same conductor used to answer
   `Job resume queued` and then cancel it again at once, so it reported success and continued
   nothing, every time. It is now refused with the reason, and succeeds after the conductor service
-  is restarted.
+  is restarted. The durable cancellation keeps the cause and says to resume when the conductor
+  is ready; restart advice belongs to the current fault and does not outlive it.
 
 ### Added
 - **Loop iteration cap from a prompt variable (GH #568).** A loop's `max_iterations` — and its `count` — may be a quoted reference to one `prompt.variables` entry, `max_iterations: '{{ max_passes }}'` (dotted `{{ book.count }}` allowed), resolved when the score loads, before the loop model validates, to an integer; the variable must be an integer or a string of ASCII digits in `1`-`10000` (surrounding whitespace and leading zeroes are ignored; signs are refused), and the reference must be bare — no filters or arithmetic. An undeclared name, a non-integer or an out-of-range value is a new coded error, **V351** — one issue per failing loop and field, `metadata.span` the loop key as written — instead of a pydantic `int_parsing` trace. Literal caps and `cost_limit_usd` are unchanged (a literal `count` still has no upper bound), and the field types stay `int`: the baton sees a resolved cap exactly as a literal one. The cap is fixed per run: `mzt run --var` merges after it is resolved and cannot change it, while `until`'s `var.x` expressions still read `--var`, whose values are strings and must be compared as text. The #569 fan-out resolver was generalised to one `resolve_variable_integer` (bound, noun, check) shared by the fan-out width and both loop fields, with the fan-out contract byte-identical.

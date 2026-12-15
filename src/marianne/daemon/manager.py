@@ -2941,9 +2941,14 @@ class JobManager:
 
             refusal = JobManager._conductor_fault_response(self, job_id)
             if refusal is not None:
+                from marianne.daemon.health import conductor_fault_notice, loop_fault_reason
+
+                fault = loop_fault_reason(self.baton_loop_fault)
+                assert fault is not None
                 await self._set_job_status(
                     job_id, DaemonJobStatus.CANCELLED,
-                    error_message=refusal.message, terminal_reason="conductor_fault",
+                    error_message=conductor_fault_notice(fault, active_fault=False),
+                    terminal_reason="conductor_fault",
                 )
                 return refusal
             try:
@@ -6644,7 +6649,7 @@ class JobManager:
                                             "This job was cancelled by that fault,"
                                             " not by an operator. "
                                         ),
-                                        recovery=", then resume it",
+                                        active_fault=False,
                                     ),
                                     terminal_reason=CONDUCTOR_FAULT,
                                 )

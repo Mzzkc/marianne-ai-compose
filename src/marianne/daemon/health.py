@@ -54,37 +54,21 @@ def loop_fault_reason(value: object) -> str | None:
 
 
 def conductor_fault_notice(
-    loop_fault: str, *, consequence: str = "", recovery: str = ""
+    loop_fault: str, *, consequence: str = "", recovery: str = "", active_fault: bool = True,
 ) -> str:
-    """The operator-facing reason for a conductor fault, built once (GH #624).
+    """Describe a fault, with recovery advice only for the current conductor.
 
-    Three consumers must agree on what went wrong — readiness's
-    ``not_ready_reason``, the cancelled job's ``error_message`` and the
-    ``mzt resume`` refusal — so the core is built here, in the libretto's three
-    parts: what failed, why, what to do.
-
-    The core states only what is true of EVERY conductor fault. What the fault
-    did to jobs is not: a loop can die with nothing running. A caller that
-    knows a job was cancelled by the fault says so through ``consequence``; the
-    others do not, so the reason never narrates a cancellation that did not
-    happen.
-
-    Args:
-        loop_fault: The adapter's one-line reason (``BatonAdapter.loop_fault``).
-        consequence: What the fault did, true for THIS caller's situation —
-            a statement of fact, never an instruction. Inserted between what
-            failed and what to do.
-        recovery: The step that FOLLOWS the restart, when there is one, as a
-            continuation of the sentence ("Restart the conductor service" +
-            ``recovery``). A caller that knows a job was cancelled passes
-            ", then resume it"; the template owns the restart, so it is said
-            once and first. Read top to bottom, the order is the order to act.
+    Readiness and admission describe a current fault and name the command
+    that clears it. Durable job history passes ``active_fault=False``: the
+    cancellation cause survives a restart, while the restart instruction
+    must not. ``consequence`` states only what happened to this caller;
+    ``recovery`` is an optional step following the current restart.
     """
-    return (
-        f"Conductor fault: {loop_fault}. "
-        f"{consequence}"
+    advice = (
         f"Restart the conductor service (mzt restart){recovery or ' to dispatch again'}."
+        if active_fault else "Resume this job when the conductor is ready."
     )
+    return f"Conductor fault: {loop_fault}. {consequence}{advice}"
 
 
 
