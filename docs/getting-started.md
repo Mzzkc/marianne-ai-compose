@@ -15,13 +15,13 @@ Marianne AI Compose orchestrates multi-phase AI workflows with checkpointing, va
 git clone https://github.com/Mzzkc/marianne-ai-compose.git
 cd marianne-ai-compose
 
-# Install with conductor support (required for score execution)
-./setup.sh --daemon
+# Install (the conductor is part of Marianne)
+./setup.sh
 
 # Or manually:
 python -m venv .venv
 source .venv/bin/activate  # On Windows: .venv\Scripts\activate
-pip install -e ".[daemon]"
+pip install -e .
 ```
 
 The clone is the onboarding path, not a formality: the wheel packages only
@@ -32,8 +32,8 @@ example (GH #388).
 ### With Development Dependencies
 
 ```bash
-./setup.sh --dev --daemon
-# Or: pip install -e ".[dev,daemon]"
+./setup.sh --dev
+# Or: pip install -e ".[dev]"
 ```
 
 ### Verify Installation
@@ -46,7 +46,7 @@ mzt --version
 
 Before running a score, ensure you have:
 
-1. **Daemon support installed**: `pip install -e ".[daemon]"` or `./setup.sh --daemon`
+1. **Marianne installed**: `./setup.sh` or `pip install -e .`
 2. **The conductor can start**: `mzt start` should succeed
 3. **At least one execution-ready instrument**: run `mzt doctor` and `mzt instruments list`
 

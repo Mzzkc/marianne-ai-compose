@@ -1,13 +1,13 @@
-"""Conductor detection and CLI routing — safe fallback to direct execution.
+"""Conductor detection and CLI routing.
 
-This module is used by CLI commands to auto-detect a running Marianne
-conductor and route operations through it. When no conductor is detected,
-the caller falls back to direct execution (existing behavior).
+CLI commands use this module to find the running Marianne conductor and send
+operations to it. The conductor is the only execution path: there is no direct
+execution to fall back to (GH #628). When no conductor answers, the caller is
+told so ("not routed") and reports it; it does not run the operation itself.
 
 Missing or refused endpoints return a "not routed" result. Access denial
-propagates without inferring absence. A conductor that
-accepts connections but cannot answer is an error, not permission to execute
-an operation again through a direct fallback.
+propagates without inferring absence. A conductor that accepts connections but
+cannot answer is an error, never a reason to attempt the operation another way.
 """
 
 from __future__ import annotations

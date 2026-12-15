@@ -6,7 +6,7 @@ Marianne is a universal asynchronous orchestrator. A composer writes a declarati
 
 ```bash
 git clone https://github.com/Mzzkc/marianne-ai-compose.git && cd marianne-ai-compose
-pip install -e ".[daemon]"
+pip install -e .
 mzt start
 mzt run examples/getting-started/hello-setup.yaml
 ```
@@ -351,11 +351,11 @@ See [examples/README.md](examples/README.md) for the complete catalogue with com
 ```bash
 git clone https://github.com/Mzzkc/marianne-ai-compose.git
 cd marianne-ai-compose
-./setup.sh --daemon
+./setup.sh
 source .venv/bin/activate
 ```
 
-The `--daemon` flag installs conductor dependencies required for score execution. Run `./setup.sh --help` for all options.
+One install: the conductor is part of Marianne, not an add-on. Run `./setup.sh --help` for the development and documentation extras.
 
 ### Manual Installation
 
@@ -364,10 +364,8 @@ git clone https://github.com/Mzzkc/marianne-ai-compose.git
 cd marianne-ai-compose
 python -m venv .venv
 source .venv/bin/activate
-pip install -e ".[daemon]"
+pip install -e .
 ```
-
-The `[daemon]` extra provides psutil and watchfiles — without it, `mzt start` will fail.
 
 ### Verify
 
@@ -471,7 +469,7 @@ git clone https://github.com/Mzzkc/marianne-ai-compose.git
 cd marianne-ai-compose
 python -m venv .venv
 source .venv/bin/activate
-pip install -e ".[dev,daemon]"
+pip install -e ".[dev]"
 ```
 
 ```bash

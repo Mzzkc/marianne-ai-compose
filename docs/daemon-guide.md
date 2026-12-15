@@ -576,14 +576,14 @@ mzt run my-score.yaml
 
 ### setup.sh
 
-The `setup.sh` script includes a `--daemon` flag that installs conductor dependencies (psutil for resource monitoring):
+`setup.sh` installs the conductor with everything else; there is no separate conductor flag or extra:
 
 ```bash
-./setup.sh --daemon          # Install with conductor support
-./setup.sh --dev --daemon    # Dev + conductor
+./setup.sh          # Marianne, conductor included
+./setup.sh --dev    # the same, plus development tools
 ```
 
-This installs the `daemon` extras group, which includes `psutil` for the `ResourceMonitor` and `SystemProbe` components.
+`psutil` (the `ResourceMonitor` and `SystemProbe` components) and `watchfiles` (the job observer) are base dependencies.
 
 ## Troubleshooting
 

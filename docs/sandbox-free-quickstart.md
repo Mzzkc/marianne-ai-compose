@@ -28,7 +28,7 @@ instruments unless you specifically need generated-code execution.
 git clone https://github.com/Mzzkc/marianne-ai-compose.git
 cd marianne-ai-compose
 python -m venv .venv && source .venv/bin/activate
-pip install -e ".[daemon]"
+pip install -e .
 mzt --version
 ```
 

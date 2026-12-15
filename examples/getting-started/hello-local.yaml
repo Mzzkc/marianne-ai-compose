@@ -21,7 +21,7 @@
 # Pattern: Fan-out + Synthesis + a Tool-Chain seam.
 #
 # Prerequisites (one-time):
-#   pip install -e ".[daemon]"           # Marianne + conductor
+#   pip install -e .                     # Marianne, conductor included
 #   ollama pull gemma4:26b               # a local model served by Ollama
 #   # and an `ollama` provider in OpenCode's config pointing at it
 #   # (~/.config/opencode/opencode.json — see the README); or change the

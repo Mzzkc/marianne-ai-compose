@@ -9,7 +9,7 @@ you from clone to a green pull request.
 ```bash
 git clone https://github.com/Mzzkc/marianne-ai-compose.git
 cd marianne-ai-compose
-pip install -e ".[daemon]"     # Marianne + the conductor daemon
+pip install -e .               # Marianne, conductor included
 ```
 
 Try it end-to-end through the same first-run path the README uses:

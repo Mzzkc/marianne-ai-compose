@@ -118,7 +118,7 @@ Plus ~52 auto-review findings assigned to this milestone covering baton, daemon,
 ### M6: Onboarding and Pre-Launch
 **Priority:** P1 | **Status:** Open | **Depends on:** M1, M2, M4
 
-A new user can clone the repository, `pip install -e ".[daemon]"`, run a score end-to-end with a free local model, and get a validated result within 10 minutes. The checkout is the onboarding path: the wheel packages `src/marianne` only, so `examples/` (and the hello assembler) come with the clone, and a user who installed without one starts from `mzt init` instead (GH #388).
+A new user can clone the repository, `pip install -e .`, run a score end-to-end with a free local model, and get a validated result within 10 minutes. The checkout is the onboarding path: the wheel packages `src/marianne` only, so `examples/` (and the hello assembler) come with the clone, and a user who installed without one starts from `mzt init` instead (GH #388).
 
 | Issue | Title | Size |
 |-------|-------|------|
