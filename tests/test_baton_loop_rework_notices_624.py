@@ -92,3 +92,24 @@ async def test_fault_cause_is_projected_when_checkpoint_predates_cancellation(
     finally:
         if second is not None:
             await second.shutdown(graceful=False)
+
+
+async def test_job_status_renders_the_faults_bracketed_path_literally(
+    running_rig: tuple[Any, Any, Any], capsys: pytest.CaptureFixture[str],
+) -> None:
+    from rich.errors import MarkupError
+
+    r, task, meta = running_rig
+    await r.crash_loop(fault=r.hostile_fault())
+    await rig_mod._until_task_settled(task)
+    live = CheckpointState(job_id="j1", job_name="j1", total_sheets=1)
+    live.status = JobStatus.CANCELLED
+    live.error_message = meta.error_message
+    capsys.readouterr()
+    try:
+        _output_status_rich(live)
+    except MarkupError as exc:
+        pytest.fail(f"fault diagnostic was parsed as Rich markup: {exc}")
+    out = capsys.readouterr().out
+    assert "[/etc/passwd] gone [bold red]" in out
+    assert "Conductor fault" in out
