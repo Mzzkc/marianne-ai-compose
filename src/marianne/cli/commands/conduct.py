@@ -251,10 +251,25 @@ _VERDICT_MAP = {
     "PASS": "PASS", "PASSED": "PASS", "APPROVE": "PASS", "APPROVED": "PASS",
     "ACCEPT": "PASS", "ACCEPTED": "PASS",
     "REWORK": "REWORK", "REJECT": "REWORK", "REJECTED": "REWORK",
+    # GH #635: without these a newer `VERDICT: FAIL` was unreadable, so the
+    # scan fell through to an older file and reported its PASS.
+    "FAIL": "REWORK", "FAILED": "REWORK", "FAILURE": "REWORK",
     "HOLD": "BLOCKED", "BLOCK": "BLOCKED", "BLOCKED": "BLOCKED",
     "NOT_READY": "REWORK", "NOT_ACCEPTED": "REWORK",
     "ACCEPT_WITH_REPAIRS": "REWORK",
 }
+# Verdict words that are also ordinary report prose ("PASS (0 failed)",
+# "PASS, no failures"). They count only as the verdict word itself; later on
+# the line they are never a competing verdict. So adding them changes the
+# reading of exactly the lines whose verdict word is one of them.
+_PROSE_VERDICT_WORDS = frozenset({"FAIL", "FAILED", "FAILURE"})
+# A count before `passed` is a test tally ("REWORK (14 passed, 2 failed)",
+# "FAIL, 14908 passed, 3 failed"). Read as a competing verdict it made a
+# failing review unreadable, which is the defect above by another road. Only
+# with the count: "REWORK | PASSED" is still a line that lists verdict words.
+# Both repeats are bounded: the line comes from an agent-written file, and an
+# unbounded `[\d,._]*` takes quadratic time on a long run of digits.
+_TALLIED = re.compile(r"\d[\d,._]{0,30}\s{1,8}passed\b", re.IGNORECASE)
 # Multi-word verdicts agent inspections actually write (16 Nov survey of
 # cycle-state/*-inspection.md): folded to one token before the map lookup.
 _VERDICT_PHRASES = (
@@ -281,8 +296,12 @@ _MAX_FILES_SCANNED = 20_000
 def _line_verdict(line: str, regex: re.Pattern[str]) -> str | None:
     """The normalised verdict on one line, or None.
 
-    A template line that lists several verdict words ("VERDICT: PASS | REWORK")
-    is an instruction, not a verdict, and is skipped.
+    A template line that lists words for different verdicts ("VERDICT: PASS |
+    REWORK") is an instruction, not a verdict, and is skipped. Words for the
+    same verdict do not conflict ("REWORK | REJECT"). The words in
+    ``_PROSE_VERDICT_WORDS`` count only as the verdict word itself, never as a
+    later second verdict: "PASS | FAIL" reads as PASS, as it did before FAIL
+    was a verdict word; "FAIL | PASS" is skipped.
     """
     line = _fold_phrases(line)
     match = regex.search(line)
@@ -294,15 +313,15 @@ def _line_verdict(line: str, regex: re.Pattern[str]) -> str | None:
     mapped = _VERDICT_MAP.get(word.upper())
     if mapped is None:
         return None
+    # Only the verdict's own clause: "PASS | REWORK" is a template, but
+    # "NOT READY. The ACCEPT gate is green" is a verdict followed by prose.
+    clause = re.split(r"[.;:\u2014]", line[match.end():], maxsplit=1)[0]
     others = {
         _VERDICT_MAP[w.upper()]
-        # Only the verdict's own clause: "PASS | REWORK" is a template, but
-        # "NOT READY. The ACCEPT gate is green" is a verdict followed by prose.
-        for w in re.findall(
-            r"[A-Za-z]+(?:_[A-Za-z]+)*",
-            re.split(r"[.;:\u2014]", line[match.end():], maxsplit=1)[0],
-        )
-        if w.upper() in _VERDICT_MAP
+        # "14908 passed" is a count; drop it before looking for other verdicts.
+        for w in re.findall(r"[A-Za-z]+(?:_[A-Za-z]+)*", _TALLIED.sub(" ", clause))
+        # "PASS (0 failed)": a count too, not a second verdict.
+        if w.upper() in _VERDICT_MAP and w.upper() not in _PROSE_VERDICT_WORDS
     }
     if others - {mapped}:
         return None
@@ -695,8 +714,8 @@ def verdict(
 
     Finds the newest review/inspect artifact in the score's workspace that has
     a 'VERDICT:' line and maps its word: PASS/APPROVE/ACCEPT -> PASS,
-    REWORK/REJECT -> REWORK, HOLD/BLOCK -> BLOCKED. Anything else, or no
-    such line, is unknown. The JSON also carries `findings` (the report's
+    REWORK/REJECT/FAIL -> REWORK, HOLD/BLOCK -> BLOCKED. Anything else, or
+    no such line, is unknown. The JSON also carries `findings` (the report's
     FINDINGS bullets, else REQUIRED FIXES/FAILURES, else the bullets after a
     non-PASS VERDICT line), `accept` ({ran, passed} over the sheets'
     validation results), `result_path` (the task's REPORT file in the

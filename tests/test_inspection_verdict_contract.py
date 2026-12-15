@@ -1,7 +1,8 @@
 """The closed inspect-report contract (compiler: ``VERDICT: PASS|REWORK|BLOCKED`` + ``FINDINGS:``).
 
 ``mzt verdict`` must read a report written to the contract without interpreting
-prose, and must still leave free prose as ``unknown`` (the mapping is not widened).
+prose, and must still leave free prose as ``unknown``. (GH #635 added FAIL, FAILED
+and FAILURE as verdict words; free prose is still not interpreted.)
 """
 
 from __future__ import annotations

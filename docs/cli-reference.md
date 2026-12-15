@@ -633,7 +633,7 @@ Read a score's review verdict as one word (GH #547).
 Usage: mzt verdict [OPTIONS] JOB_ID
 ```
 
-Finds the newest `.md`/`.txt` file in the score's workspace that has a mappable `VERDICT:` line (the last such line in it) and maps the word: `PASS`/`APPROVE`/`ACCEPT` to `PASS`, `REWORK`/`REJECT` to `REWORK`, `HOLD`/`BLOCK` to `BLOCKED`. The verdict word is the only interpretation; the extra keys below are read, not judged. A line that lists several verdict words (a prompt template such as `VERDICT: PASS | REWORK`) is skipped.
+Finds the newest `.md`/`.txt` file in the score's workspace that has a mappable `VERDICT:` line (the last such line in it) and maps the word: `PASS`/`APPROVE`/`ACCEPT` to `PASS`, `REWORK`/`REJECT`/`FAIL` to `REWORK`, `HOLD`/`BLOCK` to `BLOCKED`. The verdict word is the only interpretation; the extra keys below are read, not judged. A line that lists words for different verdicts (a prompt template such as `VERDICT: PASS | REWORK`) is skipped; words for the same verdict do not conflict, so `VERDICT: REWORK | REJECT` and `VERDICT: FAIL | REWORK` are `REWORK`. `FAIL`, `FAILED` and `FAILURE` count only as the verdict word itself and never as a later, second verdict: `VERDICT: PASS | FAIL` reads as `PASS`, as it did before `FAIL` was a verdict word, while `VERDICT: FAIL | PASS` is skipped. Test tallies are not verdict words: `failed`/`failure` later on the line and `passed` after a number are counts, so `VERDICT: REWORK (14 passed, 2 failed)` is `REWORK`. One consequence: `VERDICT: PASS | FAIL` is read as `PASS`.
 
 | Option | Description |
 |--------|-------------|

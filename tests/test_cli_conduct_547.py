@@ -261,6 +261,8 @@ def _write(path: Path, text: str, mtime: float | None = None) -> Path:
         ("PASS", "PASS"), ("approve", "PASS"), ("Accept", "PASS"),
         ("REWORK", "REWORK"), ("REJECT", "REWORK"),
         ("HOLD", "BLOCKED"), ("BLOCK", "BLOCKED"),
+        # GH #635: a failing review says FAIL as often as REWORK.
+        ("FAIL", "REWORK"), ("Failed", "REWORK"), ("FAILURE", "REWORK"),
     ],
 )
 def test_find_verdict_maps_words(tmp_path, word, expected):
@@ -288,6 +290,125 @@ def test_find_verdict_takes_newest_file_and_last_line(tmp_path):
     _write(tmp_path / "new.md", "VERDICT: PASS\nlater\nVERDICT: REWORK\n", mtime=2000)
     result = find_verdict(tmp_path)
     assert result["verdict"] == "REWORK" and result["source_path"].endswith("new.md")
+
+
+@pytest.mark.parametrize("word", ["FAIL", "FAILED", "FAILURE"])
+def test_a_newer_fail_is_not_passed_over_for_an_older_pass(tmp_path, word):
+    """GH #635: FAIL was not in the map, so the newest review was skipped as
+    unreadable and the previous round's PASS was reported for the job."""
+    _write(tmp_path / "round1.md", "VERDICT: PASS\n", mtime=1000)
+    _write(tmp_path / "round2.md", f"VERDICT: {word}\nthe fix does not work\n", mtime=2000)
+    result = find_verdict(tmp_path)
+    assert result["verdict"] == "REWORK"
+    assert result["source_path"].endswith("round2.md")
+    assert result["raw"] == f"VERDICT: {word}"
+
+
+def test_a_later_fail_in_the_same_file_wins_over_an_earlier_pass(tmp_path):
+    _write(tmp_path / "review.md", "VERDICT: PASS\nrechecked\nVERDICT: FAILED\n")
+    assert find_verdict(tmp_path)["verdict"] == "REWORK"
+
+
+# Every line a reviewer could write whose verdict word is NOT one of the three
+# new words must read exactly as it did before GH #635. The expected values
+# are what main returns; `None` is "not a verdict line".
+_UNCHANGED_LINES = [
+    ("VERDICT: PASS (0 failed)", "PASS"),
+    ("VERDICT: PASS, 14908 passed, 0 failed", "PASS"),
+    ("VERDICT: PASS - 3 tests failed before the fix", "PASS"),
+    ("VERDICT: PASS. No failures.", "PASS"),
+    ("VERDICT: PASS (pass/fail tally in appendix)", "PASS"),
+    ("VERDICT: PASS, pass/fail = 14908/0", "PASS"),
+    ("VERDICT: PASS | FAIL", "PASS"),
+    ("VERDICT: PASS/FAIL", "PASS"),
+    ("VERDICT: PASS or FAIL", "PASS"),
+    ("VERDICT: BLOCKED, the build failed", "BLOCKED"),
+    ("VERDICT: REWORK (2 failed)", "REWORK"),
+    ("VERDICT: REWORK; the gate FAILED", "REWORK"),
+    ("VERDICT: PASS | REWORK | BLOCKED", None),
+    ("VERDICT: REWORK | PASS", None),
+    ("VERDICT: PASSED", "PASS"),
+    # Lines that LIST verdict words stay unreadable, with `passed` too.
+    ("VERDICT: REWORK | PASSED", None),
+    ("VERDICT: HOLD | PASSED", None),
+    ("VERDICT: REJECT or PASSED", None),
+    ("VERDICT: HOLD (gate has not passed)", None),
+    ("VERDICT: PASS, or REWORK if the gate is red", None),
+    ("VERDICT: MAYBE", None),
+]
+
+
+@pytest.mark.parametrize(("line", "expected"), _UNCHANGED_LINES)
+def test_lines_whose_verdict_word_is_not_fail_read_as_before(tmp_path, line, expected):
+    _write(tmp_path / "review.md", line + "\n")
+    assert find_verdict(tmp_path)["verdict"] == (expected or "unknown")
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("VERDICT: FAIL", "REWORK"),
+        ("VERDICT: FAIL (3 failed)", "REWORK"),
+        ("VERDICT: FAIL, 14908 passed, 3 failed", "REWORK"),
+        ("VERDICT: FAILED. The gate is red.", "REWORK"),
+        ("**VERDICT: FAILURE**", "REWORK"),
+        # The same defect by another road: a tally hid these on main too.
+        ("VERDICT: REWORK (14 passed, 2 failed)", "REWORK"),
+        ("VERDICT: REJECT, 3 passed", "REWORK"),
+        ("VERDICT: BLOCKED, 3 passed", "BLOCKED"),
+        ("VERDICT: REWORK, 1,234 passed and 2 failed", "REWORK"),
+    ],
+)
+def test_a_newer_failing_verdict_is_read_whatever_tally_follows(tmp_path, line, expected):
+    """`failed` and `passed` after the verdict word are counts. Neither may
+    make the line unreadable and let an older PASS stand for the job."""
+    _write(tmp_path / "older.md", "VERDICT: PASS\n", mtime=1000)
+    _write(tmp_path / "newer.md", line + "\n", mtime=2000)
+    result = find_verdict(tmp_path)
+    assert (result["verdict"], result["source_path"].endswith("newer.md")) == (expected, True)
+
+
+@pytest.mark.parametrize("line", ["VERDICT: FAIL | PASSED", "VERDICT: FAILED or PASS"])
+def test_a_fail_word_listed_beside_pass_is_a_template(tmp_path, line):
+    _write(tmp_path / "review.md", line + "\n")
+    assert find_verdict(tmp_path)["verdict"] == "unknown"
+
+
+@pytest.mark.timeout(20)
+def test_a_verdict_line_with_a_huge_run_of_digits_is_read_promptly(tmp_path):
+    """The tally pattern runs on agent-written text: its repeats are bounded,
+    so a pathological line cannot stall `mzt verdict` (quadratic before)."""
+    _write(tmp_path / "review.md", "VERDICT: REWORK " + "1" * 400_000 + "\n")
+    assert find_verdict(tmp_path)["verdict"] == "REWORK"
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        # Words for the same verdict do not conflict (main's rule for
+        # "REWORK | REJECT"); FAIL now maps to REWORK, so it joins that rule.
+        ("VERDICT: REWORK | REJECT", "REWORK"),
+        ("VERDICT: FAIL | REWORK", "REWORK"),
+        ("VERDICT: REWORK | FAIL", "REWORK"),
+        # A later FAIL word is never a second verdict: unchanged from main.
+        ("VERDICT: PASS | FAIL", "PASS"),
+        ("VERDICT: BLOCK | FAILED", "BLOCKED"),
+        # FAIL as the verdict word beside a different verdict is a template.
+        ("VERDICT: FAIL | BLOCKED", "unknown"),
+        ("VERDICT: FAIL | PASS", "unknown"),
+    ],
+)
+def test_lines_listing_fail_beside_another_word_read_as_documented(tmp_path, line, expected):
+    """Pins the sentence in docs/cli-reference.md and the docstring."""
+    _write(tmp_path / "review.md", line + "\n")
+    assert find_verdict(tmp_path)["verdict"] == expected
+
+
+def test_fail_beside_a_real_alternative_is_a_template(tmp_path):
+    _write(tmp_path / "prompt.md", "VERDICT: FAIL | REWORK | BLOCKED | PASS\n", mtime=2000)
+    _write(tmp_path / "real.md", "VERDICT: HOLD\n", mtime=1000)
+    result = find_verdict(tmp_path)
+    assert (result["verdict"], result["source_path"].endswith("real.md")) == ("BLOCKED", True)
 
 
 def test_find_verdict_skips_template_lines_and_unmapped_words(tmp_path):

@@ -120,6 +120,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fails earlier, at index creation, as before. When a missing column's `ALTER` had failed, that
   error is attached as the cause. Column types and constraints are not
   checked.
+- **`mzt verdict` reads a failing review (GH #635).** `FAIL`, `FAILED` and
+  `FAILURE` were not verdict words. A review ending `VERDICT: FAIL` was
+  skipped as unreadable, and the scan went on to the next newest file: a job
+  whose second review failed was reported with the first review's `PASS`.
+  A line whose verdict word is one of the three now reads as `REWORK`, like
+  `REJECT`. A test tally after the verdict word no longer hides it: `failed`
+  and `failure` later on the line, and `passed` after a number, are counts,
+  so `VERDICT: FAIL, 14908 passed, 3 failed` and `VERDICT: REWORK (14 passed,
+  2 failed)` read as `REWORK` (the second was `unknown` before). No line that
+  read as `PASS` changes (`VERDICT: PASS (0 failed)` is `PASS`), and a line
+  that lists verdict words (`VERDICT: PASS | REWORK`, `REWORK | PASSED`) is
+  still skipped; `VERDICT: PASS | FAIL` is still read as `PASS`, as it was.
+  `mzt agents list` shows a failing review as `REWORK`, and
+  `mzt verdict --json` extracts its findings.
 
 - **Provider reset timezone (GH #608).** A model entry in `models` declares
   its provider's reset clock with `reset_timezone` (IANA zone, signed `HH:MM`
