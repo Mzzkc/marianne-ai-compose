@@ -10,15 +10,15 @@ from unittest.mock import patch
 import pytest
 import structlog
 
-from marianne.core.checkpoint import CheckpointState
-from marianne.state.base import StateBackend
-
 # Interactive-mode isolation: any test that reaches a real TmuxControl with
 # the DEFAULT socket (e.g. daemon-manager startup tests, whose orphan sweep
 # kills mzt-* sessions) must never touch the production 'marianne' tmux
 # socket — a live conductor's interactive sheets would be killed mid-flight.
 # Per-process socket so xdist workers stay isolated from each other too.
 os.environ.setdefault("MARIANNE_TMUX_SOCKET", f"mzt-test-{os.getpid()}")
+
+from marianne.core.checkpoint import CheckpointState
+from marianne.state.base import StateBackend
 
 # Auto-managed workspace isolation (#58): a loaded score that omits `workspace:`
 # now auto-derives one under the workspace root (default ~/workspaces). Redirect
@@ -29,6 +29,30 @@ _OWNED_WORKSPACE_ROOT = os.path.join(
 )
 _WE_SET_WORKSPACE_ROOT = "MARIANNE_WORKSPACE_ROOT" not in os.environ
 os.environ.setdefault("MARIANNE_WORKSPACE_ROOT", _OWNED_WORKSPACE_ROOT)
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Keep the real tmux constructor guarded for the entire worker session.
+
+    A fixture can be undone between tests, exposing the production socket.
+    Constructor interception also covers cached class aliases and sync cleanup.
+    """
+    from marianne.execution.instruments.interactive.tmux import TmuxControl
+
+    original_init = TmuxControl.__init__
+
+    def isolated_init(self: TmuxControl, socket_name: str | None = None) -> None:
+        original_init(self, socket_name)
+        if self.socket_name == "marianne":
+            pytest.fail(
+                "Real TmuxControl refused the production socket 'marianne'; "
+                "set MARIANNE_TMUX_SOCKET to a private socket before importing Marianne.",
+                pytrace=False,
+            )
+
+    guard = pytest.MonkeyPatch()
+    guard.setattr(TmuxControl, "__init__", isolated_init)
+    config.add_cleanup(guard.undo)
 
 
 def pytest_sessionfinish(

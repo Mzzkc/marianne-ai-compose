@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Registry-owned interactive session cleanup (GH #629).** Only the manager
+  started by the conductor sweeps prior interactive attempts, using the active
+  job IDs captured before registry recovery. Secondary managers leave sessions
+  alone. Unattributed session names are preserved and logged at warning level.
+
 - **A directory deleted during a stale check no longer ends the baton loop
   (GH #627).** The idle census walks the job workspace with `Path.rglob`,
   which raises `FileNotFoundError` when a directory it has listed is removed

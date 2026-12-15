@@ -103,6 +103,19 @@ def job_session_prefix(job_id: str) -> str:
     return f"{SESSION_SWEEP_PREFIX}{sanitize_session_name(job_id)}-s"
 
 
+def session_job_id(session: str) -> str | None:
+    """Recover an ordinary session's job identity for registry attribution.
+
+    Compare the returned identity with the original registry job ID. Sanitized
+    IDs cannot be reconstructed, and digest-truncated names have no ordinary
+    suffix, so neither grants cleanup authority by guessing a prefix.
+    """
+    if len(session) > _SESSION_NAME_MAX:
+        return None
+    match = re.fullmatch(rf"{SESSION_SWEEP_PREFIX}([A-Za-z0-9_-]+)-s[0-9]+-a[0-9]+", session)
+    return match.group(1) if match else None
+
+
 def kill_sessions_with_prefix_sync(
     prefix: str,
     *,

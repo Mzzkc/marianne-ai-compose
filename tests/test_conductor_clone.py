@@ -138,15 +138,17 @@ class TestCloneTmuxIsolation:
             TmuxControl,
         )
 
-        monkeypatch.delenv(SOCKET_ENV_VAR, raising=False)
-        set_clone_name("staging")
-        try:
-            assert os.environ.get(SOCKET_ENV_VAR) == "mzt-clone-staging"
-            assert TmuxControl().socket_name == "mzt-clone-staging"
-        finally:
-            set_clone_name(None)
-        # Deactivation restores the production default.
-        assert SOCKET_ENV_VAR not in os.environ
+        prior_socket = os.environ.get(SOCKET_ENV_VAR)
+        with monkeypatch.context() as absent_env:
+            absent_env.delenv(SOCKET_ENV_VAR, raising=False)
+            set_clone_name("staging")
+            try:
+                assert os.environ.get(SOCKET_ENV_VAR) == "mzt-clone-staging"
+                assert TmuxControl().socket_name == "mzt-clone-staging"
+            finally:
+                set_clone_name(None)
+            assert SOCKET_ENV_VAR not in os.environ
+        assert os.environ.get(SOCKET_ENV_VAR) == prior_socket
 
     def test_default_clone_gets_isolated_socket(
         self, monkeypatch: pytest.MonkeyPatch,
@@ -156,13 +158,17 @@ class TestCloneTmuxIsolation:
             SOCKET_ENV_VAR,
         )
 
-        monkeypatch.delenv(SOCKET_ENV_VAR, raising=False)
-        set_clone_name("")
-        try:
-            value = os.environ.get(SOCKET_ENV_VAR)
-            assert value is not None and value.startswith("mzt-clone-")
-        finally:
-            set_clone_name(None)
+        prior_socket = os.environ.get(SOCKET_ENV_VAR)
+        with monkeypatch.context() as absent_env:
+            absent_env.delenv(SOCKET_ENV_VAR, raising=False)
+            set_clone_name("")
+            try:
+                value = os.environ.get(SOCKET_ENV_VAR)
+                assert value is not None and value.startswith("mzt-clone-")
+            finally:
+                set_clone_name(None)
+            assert SOCKET_ENV_VAR not in os.environ
+        assert os.environ.get(SOCKET_ENV_VAR) == prior_socket
 
     def test_explicit_env_override_is_not_clobbered(
         self, monkeypatch: pytest.MonkeyPatch,

@@ -119,14 +119,15 @@ async def test_overdue_latest_waits_for_orphan_interactive_sweep(
         pid_file=tmp_path / "daemon.pid",
         state_db_path=state_db,
     )
-    manager = JobManager(daemon_config)
+    manager = JobManager(daemon_config, daemon_owned=True)
     sweep_entered = asyncio.Event()
     release_sweep = asyncio.Event()
     sweep_finished = asyncio.Event()
     submit_called = asyncio.Event()
     submitted_after_sweep: list[bool] = []
 
-    async def held_sweep() -> None:
+    async def held_sweep(orphan_job_ids: frozenset[str]) -> None:
+        assert orphan_job_ids == frozenset()
         sweep_entered.set()
         await release_sweep.wait()
         sweep_finished.set()

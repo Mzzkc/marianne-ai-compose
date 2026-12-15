@@ -819,6 +819,7 @@ class DaemonProcess:
             self._manager = JobManager(
                 self._config,
                 start_time=self._start_time,
+                daemon_owned=True,
                 monitor=self._monitor,
                 pgroup=self._pgroup,
             )

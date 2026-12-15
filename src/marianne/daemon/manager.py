@@ -597,6 +597,7 @@ class JobManager:
         config: DaemonConfig,
         *,
         start_time: float | None = None,
+        daemon_owned: bool = False,
         monitor: ResourceMonitor | None = None,
         pgroup: ProcessGroupManager | None = None,
         wall_clock: Callable[[], float] = time.time,
@@ -605,6 +606,8 @@ class JobManager:
         profile_dirs: tuple[Path, Path] | None = None,
     ) -> None:
         self._config = config
+        # Only DaemonProcess grants authority to clean up its previous life.
+        self._daemon_owned = daemon_owned
         self._start_time = start_time or time.monotonic()
         self._pgroup = pgroup
         self._wall_clock = wall_clock
@@ -765,6 +768,7 @@ class JobManager:
         # Pause-aware: check each orphan's checkpoint to distinguish truly
         # running jobs from those that were mid-pause when the daemon died.
         orphans = await self._registry.get_orphaned_jobs()
+        orphan_job_ids = frozenset(orphan.job_id for orphan in orphans)
         if orphans:
             failed_count = 0
             paused_count = 0
@@ -1040,12 +1044,11 @@ class JobManager:
         )
         _logger.info("manager.baton_adapter_started")
 
-        # Interactive-mode hygiene: tmux sessions survive a daemon crash
-        # (the tmux server is not our child). Nothing has dispatched yet,
-        # so every mzt-* session on the marianne socket is residue from a
-        # previous daemon life — kill them. Best-effort: a sweep failure
-        # must never block conductor startup.
-        await self._sweep_orphan_interactive_sessions()
+        # Only the daemon's manager may clean up prior interactive attempts.
+        # Recovery above has already changed their statuses: use its snapshot,
+        # never re-query active jobs or infer ownership from a shared socket.
+        if self._daemon_owned:
+            await self._sweep_orphan_interactive_sessions(orphan_job_ids)
 
         # Restore recurring work only after stale interactive sessions are
         # gone. An overdue latest-policy tick may submit immediately.
@@ -1100,31 +1103,42 @@ class JobManager:
             baton_adapter="active",
         )
 
-    async def _sweep_orphan_interactive_sessions(self) -> None:
-        """Kill orphaned interactive tmux sessions from a prior daemon life.
+    async def _sweep_orphan_interactive_sessions(self, orphan_job_ids: frozenset[str]) -> None:
+        """Clean only sessions attributable to this daemon's prior active jobs.
 
-        Runs at startup, before any sheet has dispatched — every ``mzt-*``
-        session on the marianne socket is therefore an orphan whose job is
-        being failed/recovered by the registry orphan pass above. Killing
-        them releases the agent processes and their MCP children. Without
-        tmux installed (or with no server running) this is a silent no-op.
+        Secondary managers have no sweep authority. Unknown or lossy session
+        identities are retained and logged; sharing a socket is not ownership.
+        Missing tmux or a missing server remains a best-effort no-op.
         """
+        if not self._daemon_owned:
+            return
+
         from marianne.execution.instruments.interactive.tmux import (
             SESSION_SWEEP_PREFIX,
             TmuxControl,
             TmuxError,
+            session_job_id,
         )
 
         try:
             tmux = TmuxControl()
-            orphans = await tmux.list_sessions(prefix=SESSION_SWEEP_PREFIX)
-            for session in orphans:
+            sessions = await tmux.list_sessions(prefix=SESSION_SWEEP_PREFIX)
+            swept: list[str] = []
+            for session in sessions:
+                job_id = session_job_id(session)
+                if job_id is None or job_id not in orphan_job_ids:
+                    _logger.warning(
+                        "manager.interactive_session_unattributed",
+                        session=session,
+                    )
+                    continue
                 await tmux.kill_session(session)
-            if orphans:
+                swept.append(session)
+            if swept:
                 _logger.warning(
                     "manager.interactive_orphans_swept",
-                    count=len(orphans),
-                    sessions=orphans,
+                    count=len(swept),
+                    sessions=swept,
                 )
         except TmuxError as e:
             _logger.warning(
