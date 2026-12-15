@@ -251,7 +251,9 @@ async def test_fault_during_resume_lookup_does_not_rearm_schedule(
 
 
 async def test_fault_after_schedule_rearm_restores_disabled_registration(
-    rig: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    rig: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     score = _score(tmp_path, scheduled=True)
     controller = rig.manager._recurrence_controller
@@ -287,7 +289,8 @@ async def test_fault_after_schedule_rearm_restores_disabled_registration(
 
 
 async def test_fault_during_resume_publication_preserves_terminal_history(
-    running_rig: tuple[Any, Any, Any], monkeypatch: pytest.MonkeyPatch,
+    running_rig: tuple[Any, Any, Any],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from marianne.daemon.manager import JobManager
 
@@ -315,7 +318,9 @@ async def test_fault_during_resume_publication_preserves_terminal_history(
 
     monkeypatch.setattr(second, "_set_job_status", parked_write)
     monkeypatch.setattr(second, "_resume_job_task", parked_execution)
-    resumption = asyncio.create_task(second.resume_job("j1", no_reload=True))
+    replacement_path = Path(before.config_path).parent / "replacement.yaml"
+    resumption = asyncio.create_task(second.resume_job(
+        "j1", no_reload=True, config_path=replacement_path))
     try:
         await asyncio.wait_for(entered.wait(), 20)
         await rig_mod._ManagerRig(second).crash_loop()
@@ -327,6 +332,7 @@ async def test_fault_during_resume_publication_preserves_terminal_history(
         assert after.terminal_reason == before.terminal_reason
         assert after.error_message == before.error_message
         assert second._job_meta["j1"].terminal_reason == before.terminal_reason
+        assert second._job_meta["j1"].config_path == Path(before.config_path)
         assert "j1" not in second._jobs
         assert not second._job_admission_reservations
     finally:
