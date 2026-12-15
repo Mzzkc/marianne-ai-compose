@@ -5867,11 +5867,11 @@ class JobManager:
         """Why the baton event loop is not running although it should be.
 
         ``None`` while the loop is healthy, has not been started, or stopped
-        because a shutdown was requested. Otherwise the adapter's one-line
-        reason (GH #624). The health check and the cancellation record read
+        because a shutdown was requested. Otherwise the adapter's raw reason
+        (GH #624); human notices normalize its whitespace. Health and cancellation read
         this; the adapter is the single owner of the fact.
         """
-        adapter = self._baton_adapter
+        adapter = getattr(self, "_baton_adapter", None)
         if adapter is None:
             return None
         from marianne.daemon.health import loop_fault_reason
