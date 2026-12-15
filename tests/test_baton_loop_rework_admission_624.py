@@ -248,3 +248,90 @@ async def test_fault_during_resume_lookup_does_not_rearm_schedule(
         if not resumption.done():
             resumption.cancel()
         await asyncio.gather(resumption, return_exceptions=True)
+
+
+async def test_fault_after_schedule_rearm_restores_disabled_registration(
+    rig: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    score = _score(tmp_path, scheduled=True)
+    controller = rig.manager._recurrence_controller
+    record = await controller.register(score, JobConfig.from_yaml(score))
+    assert record is not None
+    await controller.pause(record.schedule_id)
+    original = controller.resume
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def parked_resume(*args: Any, **kwargs: Any) -> Any:
+        result = await original(*args, **kwargs)
+        entered.set()
+        await release.wait()
+        return result
+
+    monkeypatch.setattr(controller, "resume", parked_resume)
+    resumption = asyncio.create_task(rig.manager.resume_job(record.schedule_id))
+    try:
+        await asyncio.wait_for(entered.wait(), 20)
+        await rig.crash_loop()
+        release.set()
+        response = await asyncio.wait_for(resumption, 20)
+        _assert_refused(response, rig.manager.baton_loop_fault)
+        current = await rig.manager._schedule_registry.get(record.schedule_id)
+        assert current is not None and not current.enabled
+        assert not rig.manager._job_admission_reservations
+        assert not rig.manager._schedule_admission_reservations
+    finally:
+        release.set()
+        if not resumption.done():
+            resumption.cancel()
+        await asyncio.gather(resumption, return_exceptions=True)
+
+
+async def test_fault_during_resume_publication_preserves_terminal_history(
+    running_rig: tuple[Any, Any, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from marianne.daemon.manager import JobManager
+
+    first, task, _ = running_rig
+    await first.crash_loop()
+    await rig_mod._until_task_settled(task)
+    config = first.manager._config
+    await first.manager.shutdown(graceful=False)
+    second = JobManager(config)
+    monkeypatch.setattr(second, "_sweep_orphan_interactive_sessions", rig_mod._no_sweep)
+    await asyncio.wait_for(second.start(), 30)
+    entered, release = asyncio.Event(), asyncio.Event()
+    original = second._set_job_status
+    before = await second._registry.get_job("j1")
+    assert before is not None and before.terminal_reason == "conductor_fault"
+
+    async def parked_write(job_id: str, status: DaemonJobStatus, **kwargs: Any) -> None:
+        await original(job_id, status, **kwargs)
+        if status is DaemonJobStatus.QUEUED:
+            entered.set()
+            await release.wait()
+
+    async def parked_execution(*args: Any, **kwargs: Any) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(second, "_set_job_status", parked_write)
+    monkeypatch.setattr(second, "_resume_job_task", parked_execution)
+    resumption = asyncio.create_task(second.resume_job("j1", no_reload=True))
+    try:
+        await asyncio.wait_for(entered.wait(), 20)
+        await rig_mod._ManagerRig(second).crash_loop()
+        release.set()
+        response = await asyncio.wait_for(resumption, 20)
+        _assert_refused(response, second.baton_loop_fault)
+        after = await second._registry.get_job("j1")
+        assert after is not None and after.status == before.status
+        assert after.terminal_reason == before.terminal_reason
+        assert after.error_message == before.error_message
+        assert second._job_meta["j1"].terminal_reason == before.terminal_reason
+        assert "j1" not in second._jobs
+        assert not second._job_admission_reservations
+    finally:
+        release.set()
+        if not resumption.done():
+            resumption.cancel()
+        await asyncio.gather(resumption, return_exceptions=True)
+        await second.shutdown(graceful=False)
