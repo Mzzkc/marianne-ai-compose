@@ -177,10 +177,10 @@ _INBOX_WARN_INTERVAL = 30.0  # seconds between repeated high-water warnings
 
 # GH #624: one event handler that raises must not end the event loop. Each
 # failure is logged at error with its traceback. A handler that fails the SAME
-# way repeatedly is not retried in a hot loop: after MORE than this many
+# way repeatedly is not retried in a hot loop: after ITS OWN threshold + 1
 # consecutive failures of one event type, further events of that type are
 # logged at warning (with the running count) and not passed to the handler —
-# so a handler is invoked at most (threshold + 1) times in a row. The (threshold
+# so a handler is invoked at most (threshold + 1) times before being skipped. The (threshold
 # + 1)th invocation is its chance to recover. A different event type is still
 # handled. Only a SUCCESS of the failing event type clears its bound — a
 # success of another type does not, or an inbox alternating the two would
@@ -844,8 +844,7 @@ class BatonAdapter:
         # GH #624: per-event handler fault accounting (see
         # _HANDLER_FAILURE_SKIP_THRESHOLD) and the reason the loop ended
         # without a shutdown request, if it ever does.
-        self._consecutive_handler_failures = 0
-        self._last_failed_event_type: str | None = None
+        self._handler_failures: dict[str, int] = {}
         self._loop_fault: str | None = None
 
     @property
@@ -5668,19 +5667,15 @@ class BatonAdapter:
         bound; a success of another type does not.
         """
         event_type = type(event).__name__
-        # Strictly greater: the (threshold + 1)th event of the failing type is
-        # still invoked. That one is the handler's chance to recover — with
-        # `>=` the type would be silenced at the bound and could never earn
-        # the reset, so "a success clears the bound" would be unreachable.
-        if (
-            self._consecutive_handler_failures > _HANDLER_FAILURE_SKIP_THRESHOLD
-            and event_type == self._last_failed_event_type
-        ):
-            self._consecutive_handler_failures += 1
+        # Each type gets its own threshold + 1 attempts. Once skipped it
+        # cannot earn a success; only restarting the loop clears that bound.
+        failures = self._handler_failures.get(event_type, 0)
+        if failures > _HANDLER_FAILURE_SKIP_THRESHOLD:
+            self._handler_failures[event_type] = failures + 1
             _logger.warning(
                 "adapter.event_handler_skipped",
                 event_type=event_type,
-                consecutive_failures=self._consecutive_handler_failures,
+                consecutive_failures=failures + 1,
             )
             return False
 
@@ -5733,8 +5728,7 @@ class BatonAdapter:
 
         # A fresh run() starts healthy; a previous fault does not carry over.
         self._loop_fault = None
-        self._consecutive_handler_failures = 0
-        self._last_failed_event_type = None
+        self._handler_failures.clear()
         self._running = True
         _logger.info("adapter.started")
 
@@ -5815,26 +5809,20 @@ class BatonAdapter:
                     # never traded for quiet. The event is dropped, not
                     # replayed — its handler just failed on it, and replaying
                     # would risk applying its state change twice.
-                    self._consecutive_handler_failures += 1
-                    self._last_failed_event_type = type(event).__name__
+                    event_type = type(event).__name__
+                    failures = self._handler_failures.get(event_type, 0) + 1
+                    self._handler_failures[event_type] = failures
                     _logger.error(
                         "adapter.event_handler_failed",
-                        event_type=self._last_failed_event_type,
+                        event_type=event_type,
                         dropped=True,
-                        consecutive_failures=self._consecutive_handler_failures,
+                        consecutive_failures=failures,
                         exc_info=True,
                     )
                 else:
-                    if handled and type(event).__name__ == self._last_failed_event_type:
-                        # Only a SUCCESS OF THE FAILING TYPE clears its own
-                        # bound: it is evidence that this handler recovered.
-                        # A success of some other event type says nothing about
-                        # this one — if it cleared the bound, an inbox
-                        # alternating the two would invoke the broken handler
-                        # on every occurrence, forever. A skipped event is no
-                        # success either, and leaves the count climbing.
-                        self._consecutive_handler_failures = 0
-                        self._last_failed_event_type = None
+                    if handled:
+                        # A success only clears this type's own failure count.
+                        self._handler_failures.pop(type(event).__name__, None)
 
                 # #361: start/stop FERMATA marker polling to match status —
                 # arms newly-FERMATA sheets (fresh exhaustion OR restart-recovered)
@@ -5907,7 +5895,7 @@ class BatonAdapter:
             _logger.error(
                 "adapter.loop_ended_unexpectedly",
                 reason=self._loop_fault,
-                consecutive_handler_failures=self._consecutive_handler_failures,
+                consecutive_handler_failures=dict(self._handler_failures),
                 exc_info=True,
             )
             raise
@@ -5936,7 +5924,7 @@ class BatonAdapter:
                 _logger.error(
                     "adapter.loop_ended_unexpectedly",
                     reason=self._loop_fault,
-                    consecutive_handler_failures=self._consecutive_handler_failures,
+                    consecutive_handler_failures=dict(self._handler_failures),
                 )
             # Release any wait_for_completion() waiters — the loop is gone, so
             # their completion events would otherwise never fire (#309).

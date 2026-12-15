@@ -71,10 +71,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nothing dispatched again, and the conductor kept reporting `Ready · Accepting work`. The handler
   of each event is now guarded on its own. A failure is logged at error with its traceback and the
   event type (`adapter.event_handler_failed`), the failed event is dropped, and the loop goes on to
-  the next event. A handler that fails the same way repeatedly is not retried in a hot loop: after
-  `_HANDLER_FAILURE_SKIP_THRESHOLD` (8) consecutive failures, further events of that failing type
-  are skipped and logged at warning with the running count (`adapter.event_handler_skipped`) until
-  a success of that same type clears the bound; other event types are still handled. The guard
+  the next event. Each event type owns its failure count: a type is skipped only after its own
+  `_HANDLER_FAILURE_SKIP_THRESHOLD + 1` consecutive failures (9 at the threshold of 8).
+  Success resets only that type's count. Skipped events are logged at warning with the running
+  count (`adapter.event_handler_skipped`); a skipped type stays skipped until conductor restart.
+  Other event types keep their own allowance, including when two failing types alternate. The guard
   covers the handler only — a fault in the per-event bookkeeping after it can still end the loop,
   which is what the next two entries make visible and recoverable.
 - **A dead event loop is reported, and the conductor stops saying it is Ready (GH #624).** When the
