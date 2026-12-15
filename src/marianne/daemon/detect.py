@@ -1,13 +1,16 @@
 """Conductor detection and CLI routing.
 
 CLI commands use this module to find the running Marianne conductor and send
-operations to it. The conductor is the only execution path: there is no direct
-execution to fall back to (GH #628). When no conductor answers, the caller is
-told so ("not routed") and reports it; it does not run the operation itself.
+operations to it. The module executes nothing itself (GH #628): it reports
+whether the conductor took the request, and the caller decides what to do.
 
-Missing or refused endpoints return a "not routed" result. Access denial
-propagates without inferring absence. A conductor that accepts connections but
-cannot answer is an error, never a reason to attempt the operation another way.
+What a caller is told:
+
+- No endpoint, or a refused one: "not routed" (``False`` / ``(False, None)``).
+- A conductor that accepts the connection but does not answer in time:
+  ``DaemonUnresponsiveError``. That is an error, never "not routed", and
+  never a reason to attempt the operation another way.
+- Access denial propagates without inferring absence.
 """
 
 from __future__ import annotations

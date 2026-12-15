@@ -135,17 +135,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `mzt agents list` shows a failing review as `REWORK`, and
   `mzt verdict --json` extracts its findings.
 - **One install; the conductor is not an extra (GH #628).** The documents told
-  a new user to run `./setup.sh --daemon`, a flag the script never accepted
-  (`Unknown option`, exit 1, no venv), and called a `[daemon]` extra required
-  for `mzt start`. Both were left over from the move to a conductor-only
-  product. The `[daemon]` extra is removed and its one package, `watchfiles`,
-  is a base dependency beside `psutil`. Every install block now reads
-  `./setup.sh` or `pip install -e .` (`.[dev]` for development); CI no longer
-  passes `--extra daemon`. **If you install with `.[daemon]`, drop the
-  extra:** pip warns that it does not exist and installs the same packages.
-  `daemon/detect.py` no longer describes a "fallback to direct execution";
-  there is none. A test fails if the flag or the extra returns to a tracked
-  document, example, workflow or lock file.
+  a new user to run `./setup.sh --daemon`, a flag the script stopped accepting
+  in April (`Unknown option`, exit 1, no venv), and called a `[daemon]` extra
+  required for `mzt start`. Both were left over from the move to a
+  conductor-only product. The `[daemon]` extra is removed and its one package,
+  `watchfiles`, is a base dependency beside `psutil`. Every install block that
+  named the flag or the extra now reads `./setup.sh` or `pip install -e .`
+  (`.[dev]` for development); CI no longer passes `--extra daemon`. **If you
+  install with `.[daemon]`, drop the extra:** pip warns that it does not exist
+  and installs the same packages. The `daemon/detect.py` docstring no longer
+  promises a "fallback to direct execution"; it states only what the module
+  reports. Still open on GH #628: `mzt status`, `diagnose`, `errors` and
+  `history` take a hidden `--workspace` option; with it, and with no
+  conductor endpoint, they read the conductor's registry database directly
+  (the directory named is checked to exist and is not otherwise read). A
+  test fails if a known spelling of the flag
+  or the extra returns to a tracked text or Python file.
 
 - **Provider reset timezone (GH #608).** A model entry in `models` declares
   its provider's reset clock with `reset_timezone` (IANA zone, signed `HH:MM`
