@@ -60,8 +60,10 @@ async def test_recovered_conductor_status_preserves_cause_without_restart_advice
 
 @pytest.mark.parametrize("restart", [False, True])
 async def test_fault_cause_is_projected_when_checkpoint_predates_cancellation(
-    running_rig: tuple[Any, Any, Any], monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str], restart: bool,
+    running_rig: tuple[Any, Any, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    restart: bool,
 ) -> None:
     r, task, _ = running_rig
     await r.crash_loop()
@@ -95,7 +97,8 @@ async def test_fault_cause_is_projected_when_checkpoint_predates_cancellation(
 
 
 async def test_job_status_renders_the_faults_bracketed_path_literally(
-    running_rig: tuple[Any, Any, Any], capsys: pytest.CaptureFixture[str],
+    running_rig: tuple[Any, Any, Any],
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     from rich.errors import MarkupError
 
@@ -113,3 +116,44 @@ async def test_job_status_renders_the_faults_bracketed_path_literally(
     out = capsys.readouterr().out
     assert "[/etc/passwd] gone [bold red]" in out
     assert "Conductor fault" in out
+
+
+@pytest.mark.parametrize("consumer", ["resume", "submit"])
+async def test_admission_refusal_renders_bracketed_fault_literally(
+    running_rig: tuple[Any, Any, Any], monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str], consumer: str,
+) -> None:
+    import importlib
+
+    import typer
+    from rich.errors import MarkupError
+
+    from marianne.daemon import detect
+
+    r, task, _ = running_rig
+    await r.crash_loop(fault=r.hostile_fault())
+    await rig_mod._until_task_settled(task)
+    refusal = await r.manager.resume_job("j1")
+    assert refusal.status == "rejected"
+
+    async def transport(method: str, params: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+        assert method == "job.resume"
+        return True, refusal.model_dump()
+
+    capsys.readouterr()
+    try:
+        with pytest.raises(typer.Exit) as result:
+            if consumer == "resume":
+                monkeypatch.setattr(detect, "try_daemon_route", transport)
+                module = importlib.import_module("marianne.cli.commands.resume")
+                await module._resume_job("j1", None, False, False, False, False, False)
+            else:
+                module = importlib.import_module("marianne.cli.commands.run")
+                module.render_submit_result(module.SubmitResult(
+                    status=module.SubmitStatus.REJECTED, message=refusal.message), json_output=False)
+        assert result.value.exit_code == 1
+    except MarkupError as exc:
+        pytest.fail(f"{consumer} fault refusal was parsed as markup: {exc}")
+    out = capsys.readouterr().out
+    assert "[/etc/passwd] gone [bold red]" in out
+    assert "Conductor fault" in out and "mzt restart" in out
