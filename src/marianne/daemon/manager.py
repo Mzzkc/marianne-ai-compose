@@ -3289,6 +3289,16 @@ class JobManager:
                         and checkpoint_data.get("status") != authoritative_status
                     ):
                         checkpoint_data["status"] = authoritative_status
+                    # The terminal registry write may be newer than the last
+                    # checkpoint. Project its fault cause with its status:
+                    # otherwise job.status hides why the conductor cancelled it.
+                    if (
+                        record is not None
+                        and record.status is DaemonJobStatus.CANCELLED
+                        and record.terminal_reason == "conductor_fault"
+                    ):
+                        checkpoint_data["terminal_reason"] = record.terminal_reason
+                        checkpoint_data["error_message"] = record.error_message
                     checkpoint_data = _normalize_cancelled_checkpoint_status(
                         checkpoint_data,
                     )
