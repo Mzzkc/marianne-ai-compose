@@ -9,6 +9,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A directory deleted during a stale check no longer ends the baton loop
+  (GH #627).** The idle census walks the job workspace with `Path.rglob`,
+  which raises `FileNotFoundError` when a directory it has listed is removed
+  before it is entered. A sheet compiling under `.marianne-scratch` opens that
+  window many times a second; the exception left the stale-check handler, the
+  loop ended, and every running job was cancelled while the conductor went on
+  reporting ready. The walk is unchanged; an `OSError` from it now stops that
+  walk and is handed back with the newest write seen so far, instead of
+  propagating. The handler reads each part of the census on its own and in
+  the same order as before (the workspace, the watch-path list, each watched
+  root). An interrupted part is logged as
+  `adapter.stale_check.census_interrupted` (info); a part that raises anything
+  else is logged as `adapter.stale_check.census_failed` (error, with the
+  traceback). Activity seen in any part counts as usual, and so does a
+  dispatch still inside the idle timeout. Only when the sheet is past its idle
+  timeout by everything that was read and some part was not read to the end is
+  idleness unknown: then no strike and no kill are decided, the strike count
+  is left as it was, and the next check is scheduled. A
+  `stale_detection.watch_paths` entry that cannot be resolved (too long, an
+  unknown `~user`, an unsearchable parent, a `{{ project_root }}` whose value
+  cannot be rendered) is skipped and the other entries are kept; these raised
+  on the same loop. Not changed: a failure in the handler outside the census
+  still ends the loop (GH #624).
+
 - **Provider reset timezone (GH #608).** A model entry in `models` declares
   its provider's reset clock with `reset_timezone` (IANA zone, signed `HH:MM`
   offset, or `none` for a provider that never states dated resets); the

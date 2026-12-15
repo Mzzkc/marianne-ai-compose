@@ -4754,8 +4754,9 @@ class BatonAdapter:
     )
 
     @classmethod
-    def _newest_workspace_mtime(cls, workspace: Path) -> float:
-        """Newest mtime among the workspace dir and its MUSICIAN-written files.
+    def _workspace_census(cls, workspace: Path) -> tuple[float, OSError | None]:
+        """Newest mtime among the workspace's MUSICIAN-written files, and the
+        error that cut the walk short (``None`` when it ran to the end).
 
         Returns 0.0 if the workspace is absent. Skips symlinks (``lstat``, so
         a link to the daemon log does not import the daemon's write cadence)
@@ -4763,26 +4764,91 @@ class BatonAdapter:
         (GH #413). The workspace directory's OWN mtime is not a signal either:
         the conductor creating ``logs/`` or the observer jsonl in the root
         bumps it. The caller already floors the idle clock at dispatch time.
+
+        GH #627: this runs on the baton's event loop while musicians build and
+        delete trees under ``.marianne-scratch``. ``Path.rglob`` raises
+        ``FileNotFoundError`` when a directory it has listed is removed before
+        it is entered, and ``is_dir`` raises for a root that cannot be
+        resolved; either one used to leave the stale-check handler and end the
+        loop. The walk itself is unchanged. An ``OSError`` now stops it and is
+        returned with the newest mtime seen so far, which is then a lower
+        bound: the caller must not read an interrupted census as "idle".
         """
-        if not workspace.is_dir():
-            return 0.0
         newest = 0.0
         owned = cls._CONDUCTOR_OWNED_WORKSPACE_PARTS
-        for child in workspace.rglob("*"):
-            try:
-                rel_parts = child.relative_to(workspace).parts
-            except ValueError:
-                continue
-            if rel_parts and rel_parts[0] in owned:
-                continue
-            try:
-                stat = child.lstat()
-            except OSError:
-                continue
-            if _stat.S_ISLNK(stat.st_mode):
-                continue
-            newest = max(newest, stat.st_mtime)
+        try:
+            if not workspace.is_dir():
+                return 0.0, None
+            for child in workspace.rglob("*"):
+                try:
+                    rel_parts = child.relative_to(workspace).parts
+                except ValueError:
+                    continue
+                if rel_parts and rel_parts[0] in owned:
+                    continue
+                try:
+                    stat = child.lstat()
+                except OSError:
+                    continue
+                if _stat.S_ISLNK(stat.st_mode):
+                    continue
+                newest = max(newest, stat.st_mtime)
+        except OSError as exc:
+            return newest, exc
+        return newest, None
+
+    @classmethod
+    def _newest_workspace_mtime(cls, workspace: Path) -> float:
+        """The newest mtime :meth:`_workspace_census` saw (interrupted or not)."""
+        return cls._workspace_census(workspace)[0]
+
+    def _census_part(
+        self, event: StaleCheck, watch_index: int | None, root: Path, failed_parts: list[str]
+    ) -> float:
+        """Read one root of the idle census; never raises (GH #627).
+
+        ``watch_index`` is ``None`` for the workspace, else the root's place
+        in the watch list. A failed part is named by a fixed label
+        (``workspace``, ``watch_paths[N]``), never a rendered path, so
+        reporting cannot raise on the value that failed; the label is built
+        only when a part fails, so a clean census pays nothing for it.
+        """
+        try:
+            newest, interrupted = self._workspace_census(root)
+        except Exception:  # noqa: BLE001 — reported; an unreadable activity signal must not end the loop
+            self._report_census_failure(event, self._census_label(watch_index), failed_parts)
+            return 0.0
+        if interrupted is not None:
+            # Expected while a musician builds: a directory vanished mid-walk.
+            part = self._census_label(watch_index)
+            failed_parts.append(part)
+            _logger.info(
+                "adapter.stale_check.census_interrupted",
+                extra={
+                    "job_id": event.job_id,
+                    "sheet_num": event.sheet_num,
+                    "part": part,
+                    "error": f"{type(interrupted).__name__}: {interrupted}",
+                },
+            )
         return newest
+
+    @staticmethod
+    def _census_label(watch_index: int | None) -> str:
+        return "workspace" if watch_index is None else f"watch_paths[{watch_index}]"
+
+    @staticmethod
+    def _report_census_failure(event: StaleCheck, part: str, failed_parts: list[str]) -> None:
+        """Record and log a part of the idle census that raised unexpectedly.
+
+        Call from an ``except`` block: the traceback is the active exception.
+        """
+        failed_parts.append(part)
+        _logger.error(
+            "adapter.stale_check.census_failed",
+            extra={"job_id": event.job_id, "sheet_num": event.sheet_num, "part": part},
+            exc_info=True,
+        )
 
     @staticmethod
     def _stale_watch_dirs(cfg: StaleDetectionConfig, sheet: Sheet) -> list[Path]:
@@ -4795,19 +4861,35 @@ class BatonAdapter:
         """
         if not cfg.watch_paths:
             return []
-        project_root = str(sheet.variables.get("project_root", "")) if sheet.variables else ""
+        # ``project_root`` is a score variable of any YAML type. ``str`` of it
+        # can raise (an integer past Python's int-to-str digit limit does);
+        # then only the entries that use the template are unusable (GH #627).
+        project_root: str | None
+        try:
+            project_root = str(sheet.variables.get("project_root", "")) if sheet.variables else ""
+        except Exception:  # noqa: BLE001 — a variable that cannot be rendered names no directory
+            project_root = None
         resolved: list[Path] = []
         for raw in cfg.watch_paths:
-            text = (
-                raw.replace("{{ workspace }}", str(sheet.workspace))
-                .replace("{{workspace}}", str(sheet.workspace))
-                .replace("{{ project_root }}", project_root)
-                .replace("{{project_root}}", project_root)
+            text = raw.replace("{{ workspace }}", str(sheet.workspace)).replace(
+                "{{workspace}}", str(sheet.workspace)
             )
+            if project_root is not None:
+                text = text.replace("{{ project_root }}", project_root).replace(
+                    "{{project_root}}", project_root
+                )
             if "{{" in text:
                 continue
-            path = Path(text).expanduser()
-            if path.is_dir():
+            # Score-authored text, evaluated on the baton loop (GH #627):
+            # ``expanduser`` raises for an unknown user and ``is_dir`` for a
+            # path that cannot be resolved. Either way the entry names no
+            # usable directory, like one that does not exist.
+            try:
+                path = Path(text).expanduser()
+                usable = path.is_dir()
+            except (OSError, RuntimeError, ValueError):
+                continue
+            if usable:
                 resolved.append(path)
         return resolved
 
@@ -4924,15 +5006,52 @@ class BatonAdapter:
         if cfg is not None and cfg.enabled:
             sheet = self._job_sheets.get(event.job_id, {}).get(event.sheet_num)
             last_active = self._stale_dispatch_time.get(key, time.time())
+            # GH #627: nothing the census reads may end the loop. Each part is
+            # read on its own, in the order it always was (the workspace, then
+            # the watch paths, then each watched root); a part that is
+            # interrupted or raises is recorded, and what the other parts show
+            # still counts.
+            failed_parts: list[str] = []
             if sheet is not None:
                 last_active = max(
-                    last_active, self._newest_workspace_mtime(sheet.workspace)
+                    last_active,
+                    self._census_part(event, None, sheet.workspace, failed_parts),
                 )
                 # GH #516: writes outside the workspace (a project worktree,
                 # a scratch clone) are activity when the score names the root.
-                for watched in self._stale_watch_dirs(cfg, sheet):
-                    last_active = max(last_active, self._newest_workspace_mtime(watched))
+                watched_roots: list[Path] = []
+                try:
+                    # list(): the resolver's result is consumed inside this
+                    # guard, so one that fails while being iterated is caught
+                    # here too.
+                    watched_roots = list(self._stale_watch_dirs(cfg, sheet))
+                except Exception:  # noqa: BLE001 — reported; an unreadable activity signal must not end the loop
+                    self._report_census_failure(event, "watch_paths", failed_parts)
+                for index, watched in enumerate(watched_roots):
+                    last_active = max(
+                        last_active,
+                        self._census_part(event, index, watched, failed_parts),
+                    )
             idle_seconds = time.time() - last_active
+            if idle_seconds >= cfg.idle_timeout_seconds and failed_parts:
+                # Past the idle timeout by everything that could be read, and a
+                # part could not be read to the end: idleness is unknown. No
+                # strike and no kill are decided on it (the strike count stays
+                # as it was), the cadence continues, and the sheet timeout
+                # remains the wall. Activity seen in the readable parts, or a
+                # dispatch still inside the timeout, takes the normal path
+                # below and resets the strikes as usual.
+                self._timer_wheel.schedule(
+                    cfg.check_interval_seconds,
+                    StaleCheck(
+                        job_id=event.job_id,
+                        sheet_num=event.sheet_num,
+                        event_generation=event.event_generation,
+                        dispatch_epoch=event.dispatch_epoch,
+                    ),
+                )
+                await self._baton.handle_event(event)
+                return
             if idle_seconds >= cfg.idle_timeout_seconds:
                 # #344: idle (no file writes) does NOT prove stuck. Probe the
                 # subprocess; while it is alive, defer the kill — a silent
