@@ -106,6 +106,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cannot be rendered) is skipped and the other entries are kept; these raised
   on the same loop. Not changed: a failure in the handler outside the census
   still ends the loop (GH #624).
+- **The job registry's migration fails loudly (GH #630).** It added each
+  newer column with `ALTER TABLE` and read every `OperationalError` as "the
+  column already exists". SQLite raises the same error for a locked database,
+  a read-only file and a rejected column, so a migration that had failed for
+  a real reason left a registry that opened without the columns the code
+  reads and writes, and failed later, far from the cause. The statements
+  that open the registry run as before, in the same order. One check is
+  added after them: if that final check finds the `jobs` table lacking a
+  column the registry reads or writes, `open()` raises `RegistrySchemaError`
+  naming it (names compared without regard to ASCII case, as SQLite compares
+  them; generated columns count). A table missing an indexed column usually
+  fails earlier, at index creation, as before. When a missing column's `ALTER` had failed, that
+  error is attached as the cause. Column types and constraints are not
+  checked.
 
 - **Provider reset timezone (GH #608).** A model entry in `models` declares
   its provider's reset clock with `reset_timezone` (IANA zone, signed `HH:MM`

@@ -132,6 +132,13 @@ class JobRecord:
         return result
 
 
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+class RegistrySchemaError(RuntimeError):
+    """The registry database lacks columns the registry reads or writes."""
+
+
 class JobRegistry:
     """Async SQLite-backed persistent job registry.
 
@@ -228,45 +235,108 @@ class JobRegistry:
             CREATE INDEX IF NOT EXISTS idx_jobs_submitted
             ON jobs (submitted_at DESC)
         """)
-        await JobRegistry._migrate_schema(conn)
+        alter_errors = await JobRegistry._migrate_schema(conn)
+        # GH #630: the statements above are in the order they always were.
+        # This check is the one addition.
+        await JobRegistry._require_whole_schema(conn, alter_errors)
         await conn.commit()
 
+    # Columns added since the first schema, in the order they were added.
+    _ADDED_COLUMNS: ClassVar[tuple[tuple[str, str], ...]] = (
+        ("current_sheet", "INTEGER"),
+        ("total_sheets", "INTEGER"),
+        ("last_event_at", "REAL"),
+        ("log_path", "TEXT"),
+        ("snapshot_path", "TEXT"),
+        ("checkpoint_json", "TEXT"),
+        ("hook_config_json", "TEXT"),
+        ("hook_results_json", "TEXT"),
+        ("failure_hook_config_json", "TEXT"),
+        ("failure_hook_results_json", "TEXT"),
+        ("failure_hooks_started_at", "REAL"),
+        ("failure_hooks_completed_at", "REAL"),
+        ("concert_config_json", "TEXT"),
+        ("chain_depth", "INTEGER"),
+        ("max_wall_seconds", "REAL"),
+        ("wall_deadline_at", "REAL"),
+        ("running_seconds", "REAL NOT NULL DEFAULT 0"),
+        ("terminal_reason", "TEXT"),
+    )
+
+    #: Every column the registry reads or writes. ``open()`` refuses a
+    #: ``jobs`` table that lacks any of them (GH #630).
+    REQUIRED_COLUMNS: ClassVar[frozenset[str]] = frozenset(
+        {
+            "job_id", "config_path", "workspace", "status", "pid",
+            "submitted_at", "started_at", "completed_at", "error_message",
+        }
+    ) | frozenset(name for name, _ in _ADDED_COLUMNS)
+
     @staticmethod
-    async def _migrate_schema(conn: aiosqlite.Connection) -> None:
-        """Add columns that may be missing from older databases."""
-        new_columns = [
-            ("current_sheet", "INTEGER"),
-            ("total_sheets", "INTEGER"),
-            ("last_event_at", "REAL"),
-            ("log_path", "TEXT"),
-            ("snapshot_path", "TEXT"),
-            ("checkpoint_json", "TEXT"),
-            ("hook_config_json", "TEXT"),
-            ("hook_results_json", "TEXT"),
-            ("failure_hook_config_json", "TEXT"),
-            ("failure_hook_results_json", "TEXT"),
-            ("failure_hooks_started_at", "REAL"),
-            ("failure_hooks_completed_at", "REAL"),
-            ("concert_config_json", "TEXT"),
-            ("chain_depth", "INTEGER"),
-            ("max_wall_seconds", "REAL"),
-            ("wall_deadline_at", "REAL"),
-            ("running_seconds", "REAL NOT NULL DEFAULT 0"),
-            ("terminal_reason", "TEXT"),
-        ]
-        for col_name, col_type in new_columns:
+    async def _jobs_columns(conn: aiosqlite.Connection) -> set[str]:
+        """The ``jobs`` table's column names, ASCII letters lower-cased.
+
+        ``table_xinfo``, not ``table_info``: the latter omits generated
+        columns, which are readable like any other. SQLite matches column
+        names without regard to ASCII case only, so only ASCII is folded
+        (``str.lower`` would also fold the Kelvin sign to ``k``).
+        """
+        cursor = await conn.execute("PRAGMA table_xinfo(jobs)")
+        try:
+            return {str(row[1]).translate(_ASCII_LOWER) for row in await cursor.fetchall()}
+        finally:
+            await cursor.close()
+
+    @staticmethod
+    async def _migrate_schema(
+        conn: aiosqlite.Connection,
+    ) -> dict[str, sqlite3.DatabaseError]:
+        """Add columns that may be missing from older databases.
+
+        The loop is the one this always was: try ``ALTER TABLE`` for every
+        newer column and carry on past an error. SQLite raises the same
+        ``OperationalError`` for "duplicate column" as for a locked database,
+        a read-only file or a rejected column, so a failed ``ALTER`` says
+        nothing about whether the column exists (GH #630). The errors are
+        returned, per column, for :meth:`_require_whole_schema` to judge.
+        """
+        errors: dict[str, sqlite3.DatabaseError] = {}
+        for col_name, col_type in JobRegistry._ADDED_COLUMNS:
             try:
                 await conn.execute(
                     f"ALTER TABLE jobs ADD COLUMN {col_name} {col_type}"
                 )
-            except sqlite3.OperationalError:
+            except sqlite3.OperationalError as exc:
+                errors[col_name] = exc
                 _logger.debug("registry.migrate_column_exists", column=col_name)
-            except sqlite3.DatabaseError:
+            except sqlite3.DatabaseError as exc:
+                errors[col_name] = exc
                 _logger.warning(
                     "registry.migrate_unexpected_error",
                     column=col_name,
                     exc_info=True,
                 )
+        return errors
+
+    @staticmethod
+    async def _require_whole_schema(
+        conn: aiosqlite.Connection,
+        alter_errors: dict[str, sqlite3.DatabaseError] | None = None,
+    ) -> None:
+        """Refuse a ``jobs`` table that lacks a column the registry uses.
+
+        What decides is the table after the migration, not how any ``ALTER``
+        went: a column that is there (it existed, or another process added it
+        meanwhile) is success. One that is absent is named, and the error is
+        chained from the failure of its ``ALTER`` when there was one.
+        """
+        missing = sorted(JobRegistry.REQUIRED_COLUMNS - await JobRegistry._jobs_columns(conn))
+        if missing:
+            errors = alter_errors or {}
+            cause = next((errors[name] for name in missing if name in errors), None)
+            raise RegistrySchemaError(
+                "job registry table `jobs` is missing column(s): " + ", ".join(missing)
+            ) from cause
 
     async def register_job(
         self,
