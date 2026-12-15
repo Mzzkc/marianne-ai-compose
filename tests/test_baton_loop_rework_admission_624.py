@@ -1,4 +1,5 @@
 """GH #624: a dead dispatch loop refuses admission before publishing work."""
+
 from __future__ import annotations
 
 import asyncio
@@ -22,62 +23,66 @@ _reap = rig_mod._reap_loop_tasks
 
 
 def _score(tmp_path: Path, *, scheduled: bool = False) -> Path:
-    source = Path(__file__).parent / 'fixtures/test-daemon-job.yaml'
-    score = tmp_path / 'admitted.yaml'
-    text = source.read_text().replace('test-daemon-job', 'admitted')
-    score.write_text(text + ('\nschedule:\n  interval: 1h\n' if scheduled else ''))
+    source = Path(__file__).parent / "fixtures/test-daemon-job.yaml"
+    score = tmp_path / "admitted.yaml"
+    text = source.read_text().replace("test-daemon-job", "admitted")
+    score.write_text(text + ("\nschedule:\n  interval: 1h\n" if scheduled else ""))
     return score
 
 
 def _assert_refused(response: JobResponse, fault: str) -> None:
-    assert response.status == 'rejected', response
+    assert response.status == "rejected", response
     assert fault in response.message, response.message
-    assert 'mzt restart' in response.message, response.message
+    assert "mzt restart" in response.message, response.message
 
 
-@pytest.mark.parametrize('kind', ['ordinary', 'fleet', 'scheduled'])
+@pytest.mark.parametrize("kind", ["ordinary", "fleet", "scheduled"])
 async def test_faulted_conductor_refuses_submission_before_registration(
-    running_rig: tuple[Any, Any, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    running_rig: tuple[Any, Any, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     kind: str,
 ) -> None:
     r, task, _ = running_rig
-    score = _score(tmp_path, scheduled=kind == 'scheduled')
-    if kind == 'fleet':
-        score.write_text('type: fleet\nname: batch\nscores:\n  - path: member.yaml\n')
-    fleet_submit = AsyncMock(return_value=JobResponse(job_id='batch', status='accepted'))
-    monkeypatch.setattr(fleet, 'submit_fleet', fleet_submit)
+    score = _score(tmp_path, scheduled=kind == "scheduled")
+    if kind == "fleet":
+        score.write_text("type: fleet\nname: batch\nscores:\n  - path: member.yaml\n")
+    fleet_submit = AsyncMock(return_value=JobResponse(job_id="batch", status="accepted"))
+    monkeypatch.setattr(fleet, "submit_fleet", fleet_submit)
     controller = r.manager._recurrence_controller
     register = AsyncMock(wraps=controller.register)
-    monkeypatch.setattr(controller, 'register', register)
+    monkeypatch.setattr(controller, "register", register)
     await r.crash_loop()
     await rig_mod._until_task_settled(task)
     fault = r.manager.baton_loop_fault
     assert isinstance(fault, str)
     before = await r.manager._registry.list_jobs()
     jobs = dict(r.manager._jobs)
-    response = await r.manager.submit_job(JobRequest(config_path=score, workspace=tmp_path/'ws'))
+    response = await r.manager.submit_job(JobRequest(config_path=score, workspace=tmp_path / "ws"))
     # Assert admission first: baseline's subsequent cancellation is not refusal.
     _assert_refused(response, fault)
-    assert not (await r.readiness())['accepting_work']
+    assert not (await r.readiness())["accepting_work"]
     assert await r.manager._registry.list_jobs() == before
     assert r.manager._jobs == jobs
     fleet_submit.assert_not_awaited()
     register.assert_not_awaited()
 
 
-@pytest.mark.parametrize('kind', ['single', 'fleet', 'schedule'])
+@pytest.mark.parametrize("kind", ["single", "fleet", "schedule"])
 async def test_faulted_conductor_refuses_resume_before_side_effects(
-    running_rig: tuple[Any, Any, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    running_rig: tuple[Any, Any, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     kind: str,
 ) -> None:
     r, task, _ = running_rig
-    job_id = 'j1'
+    job_id = "j1"
     controller = r.manager._recurrence_controller
-    if kind == 'fleet':
-        job_id = 'batch'
-        cfg = FleetConfig(name=job_id, scores=[FleetScoreEntry(path='member.yaml')])
-        r.manager._fleet_records[job_id] = FleetRecord(job_id, cfg, tmp_path/'fleet.yaml', {}, [])
-    elif kind == 'schedule':
+    if kind == "fleet":
+        job_id = "batch"
+        cfg = FleetConfig(name=job_id, scores=[FleetScoreEntry(path="member.yaml")])
+        r.manager._fleet_records[job_id] = FleetRecord(job_id, cfg, tmp_path / "fleet.yaml", {}, [])
+    elif kind == "schedule":
         score = _score(tmp_path, scheduled=True)
         cfg = JobConfig.from_yaml(score)
         record = await controller.register(score, cfg)
@@ -85,9 +90,9 @@ async def test_faulted_conductor_refuses_resume_before_side_effects(
         await controller.pause(record.schedule_id)
         job_id = record.schedule_id
     resume_schedule = AsyncMock(wraps=controller.resume)
-    resume_fleet = AsyncMock(return_value={'resumed': {}, 'rearmed': []})
-    monkeypatch.setattr(controller, 'resume', resume_schedule)
-    monkeypatch.setattr(fleet, 'resume_fleet', resume_fleet)
+    resume_fleet = AsyncMock(return_value={"resumed": {}, "rearmed": []})
+    monkeypatch.setattr(controller, "resume", resume_schedule)
+    monkeypatch.setattr(fleet, "resume_fleet", resume_fleet)
     await r.crash_loop()
     await rig_mod._until_task_settled(task)
     fault = r.manager.baton_loop_fault
@@ -105,47 +110,52 @@ async def test_faulted_conductor_refuses_resume_before_side_effects(
 
 
 async def test_faulted_conductor_does_not_activate_pending_jobs(
-    running_rig: tuple[Any, Any, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    running_rig: tuple[Any, Any, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     r, task, _ = running_rig
     await r.crash_loop()
     await rig_mod._until_task_settled(task)
-    meta = r.manager._job_meta['j1']
-    await r.manager._set_job_status('j1', DaemonJobStatus.PENDING)
-    request = JobRequest(config_path=_score(tmp_path), workspace=tmp_path/'ws')
-    r.manager._pending_jobs['j1'] = request
+    meta = r.manager._job_meta["j1"]
+    await r.manager._set_job_status("j1", DaemonJobStatus.PENDING)
+    request = JobRequest(config_path=_score(tmp_path), workspace=tmp_path / "ws")
+    r.manager._pending_jobs["j1"] = request
     called: list[str] = []
 
     async def no_execution(job_id: str, request: JobRequest) -> None:
         called.append(job_id)
 
-    monkeypatch.setattr(r.manager, '_run_job_task', no_execution)
+    monkeypatch.setattr(r.manager, "_run_job_task", no_execution)
     await r.manager._start_pending_jobs()
-    new_task = r.manager._jobs.get('j1')
+    new_task = r.manager._jobs.get("j1")
     if new_task is not None:
         await rig_mod._until_task_settled(new_task)
-    assert not called, 'faulted conductor activated a pending job'
+    assert not called, "faulted conductor activated a pending job"
     assert meta.status is DaemonJobStatus.PENDING
-    assert r.manager._pending_jobs['j1'] == request
+    assert r.manager._pending_jobs["j1"] == request
 
 
 async def test_fault_during_admission_preparation_refuses_before_registration(
-    rig: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    rig: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     score = _score(tmp_path)
     entered, release = asyncio.Event(), asyncio.Event()
     original = rig.manager._registry.get_job
     register = AsyncMock(wraps=rig.manager._registry.register_job)
-    monkeypatch.setattr(rig.manager._registry, 'register_job', register)
+    monkeypatch.setattr(rig.manager._registry, "register_job", register)
 
     async def paused_read(job_id: str) -> Any:
         entered.set()
         await release.wait()
         return await original(job_id)
 
-    monkeypatch.setattr(rig.manager._registry, 'get_job', paused_read)
-    submission = asyncio.create_task(rig.manager.submit_job(
-        JobRequest(config_path=score, workspace=tmp_path/'ws')))
+    monkeypatch.setattr(rig.manager._registry, "get_job", paused_read)
+    submission = asyncio.create_task(
+        rig.manager.submit_job(JobRequest(config_path=score, workspace=tmp_path / "ws"))
+    )
     try:
         await asyncio.wait_for(entered.wait(), 20)
         await rig.crash_loop()
@@ -163,7 +173,9 @@ async def test_fault_during_admission_preparation_refuses_before_registration(
 
 
 async def test_fault_while_schedule_prepares_does_not_publish_a_timer(
-    rig: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    rig: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     score = _score(tmp_path, scheduled=True)
     controller = rig.manager._recurrence_controller
@@ -176,9 +188,10 @@ async def test_fault_while_schedule_prepares_does_not_publish_a_timer(
         await release.wait()
         return result
 
-    monkeypatch.setattr(controller, '_load_score', paused_load)
-    submission = asyncio.create_task(rig.manager.submit_job(
-        JobRequest(config_path=score, workspace=tmp_path/'ws')))
+    monkeypatch.setattr(controller, "_load_score", paused_load)
+    submission = asyncio.create_task(
+        rig.manager.submit_job(JobRequest(config_path=score, workspace=tmp_path / "ws"))
+    )
     try:
         await asyncio.wait_for(entered.wait(), 20)
         await rig.crash_loop()
@@ -197,7 +210,9 @@ async def test_fault_while_schedule_prepares_does_not_publish_a_timer(
 
 
 async def test_fault_during_resume_lookup_does_not_rearm_schedule(
-    rig: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    rig: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from marianne.daemon.manager import JobManager
 
@@ -215,9 +230,9 @@ async def test_fault_during_resume_lookup_does_not_rearm_schedule(
         await release.wait()
         return result
 
-    monkeypatch.setattr(JobManager, '_schedule_for_job', paused_lookup)
+    monkeypatch.setattr(JobManager, "_schedule_for_job", paused_lookup)
     resume = AsyncMock(wraps=controller.resume)
-    monkeypatch.setattr(controller, 'resume', resume)
+    monkeypatch.setattr(controller, "resume", resume)
     resumption = asyncio.create_task(rig.manager.resume_job(record.schedule_id))
     try:
         await asyncio.wait_for(entered.wait(), 20)

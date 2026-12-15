@@ -1,25 +1,31 @@
 """GH #624 rework: poison handlers each own their failure allowance."""
+
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
 
 from marianne.daemon.baton.events import FermataCheck, ShutdownRequested
-from tests.test_baton_loop_survives_624 import (
-    _LoopDriver,
+from tests import test_baton_loop_survives_624 as rig_mod
+
+# Imported fixtures keep the shared driver cleanup active even on RED.
+from tests.test_baton_loop_survives_624 import (  # noqa: F401
     _events,
+    _LoopDriver,
+    _reap_loop_tasks,
     _stale,
     _threshold,
 )
-# Imported fixtures keep the shared driver cleanup active even on RED.
-from tests.test_baton_loop_survives_624 import _reap_loop_tasks, rendered_logs, ws  # noqa: F401
+
+rendered_logs = rig_mod.rendered_logs
+ws = rig_mod.ws
+
 
 def _two_failing_handlers(ws: Path, *, stale_fails: int, fermata_fails: int):
     """A bare adapter whose StaleCheck AND FermataCheck handlers each raise
     for their first N invocations, then succeed. Records every invocation."""
-    from tests.test_baton_loop_survives_624 import _make_sheet
-
     from marianne.daemon.baton.adapter import BatonAdapter
+    from tests.test_baton_loop_survives_624 import _make_sheet
 
     adapter = BatonAdapter()
     adapter.register_job("j1", [_make_sheet(ws)], dependencies={})
@@ -35,6 +41,7 @@ def _two_failing_handlers(ws: Path, *, stale_fails: int, fermata_fails: int):
         if len([c for c in calls if c == "F"]) <= fermata_fails:
             raise PermissionError(13, "Permission denied", "/markers/x")
 
+    # Inject deterministic failures into the real adapter's two handler seams.
     adapter._handle_stale_check = stale  # type: ignore[method-assign]
     adapter._handle_fermata_check = fermata  # type: ignore[method-assign]
     return adapter, calls
@@ -68,7 +75,7 @@ async def test_a_second_type_is_not_silenced_by_another_types_failures(
         f"a DIFFERENT event type (FermataCheck), failing for the FIRST time, was "
         f"invoked {fermata_invoked} times instead of its own allowance of "
         f"{stale_allowance}: the StaleCheck failures were charged to it. "
-        f"skipped records: {[(e.get('event_type'), e.get('consecutive_failures')) for e in fermata_skipped]}"
+        f"skipped records: {fermata_skipped}"
     )
     assert not [e for e in fermata_skipped if e.get("event_type") == "FermataCheck"], (
         "FermataCheck was SKIPPED although it had never been invoked: it inherited "
@@ -108,4 +115,3 @@ async def test_alternating_failures_of_two_types_are_each_bounded(
         f"{allowance} before it is skipped"
     )
     await driver.finish()
-
