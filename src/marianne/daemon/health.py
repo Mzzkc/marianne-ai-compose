@@ -61,14 +61,16 @@ def conductor_fault_notice(
     Readiness and admission describe a current fault and name the command
     that clears it. Durable job history passes ``active_fault=False``: the
     cancellation cause survives a restart, while the restart instruction
-    must not. ``consequence`` states only what happened to this caller;
+    must not. Human notices normalize whitespace to one logical line;
+    structured exceptions and tracebacks keep their original text.
+    ``consequence`` states only what happened to this caller;
     ``recovery`` is an optional step following the current restart.
     """
     advice = (
         f"Restart the conductor service (mzt restart){recovery or ' to dispatch again'}."
         if active_fault else "Resume this job when the conductor is ready."
     )
-    return f"Conductor fault: {loop_fault}. {consequence}{advice}"
+    return " ".join(f"Conductor fault: {loop_fault}. {consequence}{advice}".split())
 
 
 

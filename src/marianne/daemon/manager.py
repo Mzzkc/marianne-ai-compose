@@ -2431,9 +2431,9 @@ class JobManager:
                         job_id=job_id, status="rejected",
                         message=f"Locked score could not be read: {request.config_path} ({exc}).",
                     )
-            refusal = _verify_required_lock(request.required_lock, lock_bytes, job_id)
-            if refusal is not None:
-                return JobResponse(job_id=job_id, status="rejected", message=refusal)
+            lock_refusal = _verify_required_lock(request.required_lock, lock_bytes, job_id)
+            if lock_refusal is not None:
+                return JobResponse(job_id=job_id, status="rejected", message=lock_refusal)
             # The lock becomes the pin for the whole lifetime of this job:
             # the digest it attests rides expected_source_digest, so the
             # execution path (_run_job_task) re-reads and re-verifies the

@@ -87,7 +87,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   retrying it. A manager-requested stop of a busy loop is not a fault, even before its shutdown
   event is consumed. New submissions, fleet and recurring resumes, and pending activation are
   refused while faulted, with the same cause as readiness. Run `mzt restart` to clear the fault
-  and dispatch again.
+  and dispatch again. Human fault notices normalize whitespace to one logical line; structured
+  exception logs retain the original text and traceback.
 - **Jobs cancelled by a conductor fault say so, and `mzt resume` stops pretending (GH #624).** A
   job cancelled because the loop died was recorded as an ordinary cancellation — no cause, no
   message — so `mzt status` showed a job the operator never cancelled. It is now recorded with

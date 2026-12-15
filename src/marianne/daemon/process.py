@@ -665,9 +665,9 @@ def get_conductor_status(
         # GH #624: not ready says WHY. A conductor whose baton event loop
         # died dispatches nothing; its process and resources can look
         # perfectly healthy, so the status line alone used to read "Ready".
-        # The reason is rendered as the conductor wrote it — it already names
-        # what went wrong, and must read the same here as in `mzt status`
-        # and the `mzt resume` refusal.
+        # Current readiness names the fault and the restart command, as does
+        # an admission refusal. Durable job history keeps the cause without
+        # demanding another restart after recovery.
         not_ready_reason = ready.get("not_ready_reason")
         if isinstance(not_ready_reason, str) and not_ready_reason:
             from rich.markup import escape

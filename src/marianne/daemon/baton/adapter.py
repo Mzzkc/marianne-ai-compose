@@ -5666,9 +5666,9 @@ class BatonAdapter:
         was skipped because its handler has failed the same way more than
         ``_HANDLER_FAILURE_SKIP_THRESHOLD`` times running: the event is then
         logged at warning with the running count and dropped, so a
-        deterministic handler fault cannot spin the loop. Other event types
-        are unaffected. Only a success of the FAILING event type clears its
-        bound; a success of another type does not.
+        deterministic handler fault cannot spin the loop. Each type owns its
+        count. Success before exhaustion resets only that type's count;
+        skipped types remain skipped until the conductor restarts.
         """
         event_type = type(event).__name__
         # Each type gets its own threshold + 1 attempts. Once skipped it
