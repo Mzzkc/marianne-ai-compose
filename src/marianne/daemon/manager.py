@@ -4195,8 +4195,12 @@ class JobManager:
         resumed_meta: list[JobMeta] = []
 
         def claim(schedule_ids: tuple[str, ...]) -> None:
-            JobManager._raise_if_conductor_fault(self)
+            # Compensation must retain ownership even while faulted.
             self._claim_lifecycle_admission(claims, schedule_ids)
+
+        def admit_resume(schedule_ids: tuple[str, ...]) -> None:
+            JobManager._raise_if_conductor_fault(self)
+            claim(schedule_ids)
 
         def capture_authority(current: ScheduleRecord) -> None:
             nonlocal authority, mutation_entered
@@ -4261,7 +4265,7 @@ class JobManager:
                 await controller.resume(
                     schedule_id,
                     score_path=record.score_path,
-                    before_mutation=claim,
+                    before_mutation=admit_resume,
                     on_authority=capture_authority,
                 )
                 refusal = JobManager._conductor_fault_response(self, job_id, resume=True)
@@ -4410,6 +4414,9 @@ class JobManager:
             # (#185) keys off this to decide whether to reset failed/cascade-skipped
             # sheets (FAILED/CANCELLED) or preserve terminal sheets (PAUSED).
             pre_resume_status = meta.status
+            pre_resume_config_path = meta.config_path
+            pre_resume_reason = meta.terminal_reason
+            pre_resume_error = meta.error_message
 
             # PAUSED_AT_CHAIN: trigger the held chain instead of normal resume.
             # Keep admission ownership through every submission and rollback path.
@@ -4447,7 +4454,12 @@ class JobManager:
             await self._set_job_status(job_id, DaemonJobStatus.QUEUED)
             refusal = JobManager._conductor_fault_response(self, job_id, resume=True)
             if refusal is not None:
-                await self._set_job_status(job_id, pre_resume_status)
+                meta.config_path = pre_resume_config_path
+                await self._set_job_status(
+                    job_id, pre_resume_status,
+                    terminal_reason=pre_resume_reason,
+                    error_message=pre_resume_error,
+                )
                 return refusal
 
             task = asyncio.create_task(

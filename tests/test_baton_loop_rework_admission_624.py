@@ -319,8 +319,9 @@ async def test_fault_during_resume_publication_preserves_terminal_history(
     monkeypatch.setattr(second, "_set_job_status", parked_write)
     monkeypatch.setattr(second, "_resume_job_task", parked_execution)
     replacement_path = Path(before.config_path).parent / "replacement.yaml"
-    resumption = asyncio.create_task(second.resume_job(
-        "j1", no_reload=True, config_path=replacement_path))
+    resumption = asyncio.create_task(
+        second.resume_job("j1", no_reload=True, config_path=replacement_path)
+    )
     try:
         await asyncio.wait_for(entered.wait(), 20)
         await rig_mod._ManagerRig(second).crash_loop()
