@@ -16,6 +16,12 @@ import pytest
 from typer.testing import CliRunner
 
 from marianne.cli import app
+from marianne.core.config.instruments import (
+    CliCommand,
+    CliOutputConfig,
+    CliProfile,
+    InstrumentProfile,
+)
 
 runner = CliRunner()
 
@@ -28,7 +34,8 @@ mcp_pool:
 
 
 def test_doctor_in_a_test_never_runs_the_operators_rea(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     home = tmp_path / "home"
     (home / ".marianne").mkdir(parents=True)
@@ -36,12 +43,29 @@ def test_doctor_in_a_test_never_runs_the_operators_rea(
     monkeypatch.setenv("HOME", str(home))
 
     with (
+        patch("marianne.cli.commands.doctor._last_conductor_reload", return_value=None),
+        patch("marianne.cli.commands.doctor._active_rate_limited_instruments", return_value={}),
+        patch(
+            "marianne.cli.commands.doctor._get_all_profiles",
+            return_value={
+                "test-agent": InstrumentProfile(
+                    name="test-agent",
+                    display_name="Test agent",
+                    kind="cli",
+                    cli=CliProfile(
+                        command=CliCommand(executable="sh", required_env=[]),
+                        output=CliOutputConfig(format="text"),
+                    ),
+                ),
+            },
+        ),
         patch(
             "marianne.cli.commands.doctor._check_conductor_status",
             return_value=("running", 12345),
         ),
         patch(
-            "marianne.cli.commands.doctor._rea_provider_checks", return_value=[],
+            "marianne.cli.commands.doctor._rea_provider_checks",
+            return_value=[],
         ) as provider_checks,
     ):
         result = runner.invoke(app, ["doctor"])

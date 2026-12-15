@@ -291,7 +291,7 @@ def main(
 
 # Getting started
 app.command(rich_help_panel="Getting Started")(init)
-app.command(rich_help_panel="Getting Started")(compose)
+app.command(rich_help_panel="Planned")(compose)
 app.command(name="compile", rich_help_panel="Getting Started")(compile_scores)
 
 # Score execution commands

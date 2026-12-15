@@ -190,7 +190,9 @@ techniques:
 REA keeps analysis state across calls and the pool shares one upstream
 session across every musician on the conductor, so a sheet that opens a
 target closes it before it ends (`close_binary`, with `snapshot_path` when the
-analysis must survive for a later sheet). `mzt doctor` reports REA's own
+analysis must survive for a later sheet). Doctor provider gaps are warnings
+(exit 0 when otherwise ready); readiness errors exit 1 with remedies, also in
+JSON `ready`/`errors`. `mzt doctor` reports REA's own
 toolchain gaps under Providers. The shipped score
 [`examples/engineering/artifact-analysis.yaml`](../../examples/engineering/artifact-analysis.yaml)
 is the worked example: the technique lists only the analyst's movement number

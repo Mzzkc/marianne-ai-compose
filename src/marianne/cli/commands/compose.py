@@ -1,8 +1,4 @@
-"""Compose command — ``mzt compose``.
-
-The compose system is not yet implemented. Score generation from agent
-configs is handled by the standalone composition compiler via ``mzt compile``.
-"""
+"""The planned compose system's availability and working authoring routes."""
 
 from __future__ import annotations
 
@@ -12,16 +8,21 @@ from ..output import console
 
 
 def compose() -> None:
-    """Compile semantic agent definitions into scores.
+    """The compose system is planned and not built.
 
-    The compose system is not yet implemented. Use ``mzt compile`` for
-    score generation from agent configs.
+    Today, use the composing skill in the Marianne plugin to turn intent into
+    scores. Shipped examples: examples/engineering/lovable-generator.yaml and
+    examples/engineering/design-to-orchestra.yaml. Use mzt compile for agent configs.
     """
     console.print(
-        "\n[yellow]The compose system is not yet implemented.[/yellow]\n"
-        "Use [bold]mzt compile[/bold] for score generation from agent configs.\n"
+        "\n[yellow]The compose system is planned and not built.[/yellow]\n"
+        "Today, use the [bold]composing skill[/bold] in the Marianne plugin to turn intent "
+        "into scores. Shipped examples:\n"
+        "  examples/engineering/lovable-generator.yaml\n"
+        "  examples/engineering/design-to-orchestra.yaml\n"
+        "Use [bold]mzt compile[/bold] for agent configs.\n"
     )
-    raise typer.Exit(0)
+    raise typer.Exit(1)
 
 
 __all__ = ["compose"]

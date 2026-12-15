@@ -355,7 +355,8 @@ conductor is older than it: restart at a job-free boundary. Both `mzt doctor`
 ("Config reload" section) and `mzt conductor-status` ("Config" block) show the
 last reload's declined files with that code; `doctor` reads the running
 conductor rather than the files on disk, because the file on disk is not what
-a retained entry runs.
+a retained entry runs. Doctor exits 1 for readiness errors and 0 for warnings
+alone; `--json` includes `ready` and remedy-bearing `errors`.
 
 ```bash
 # Reload config after editing ~/.marianne/conductor.yaml

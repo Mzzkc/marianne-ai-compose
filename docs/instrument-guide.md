@@ -23,6 +23,10 @@ mzt instruments check gemini-cli
 mzt doctor
 ```
 
+Doctor exits 1 for readiness errors, each naming a clearing command or step;
+warnings alone exit 0. `--json` has the same exit and a `ready` boolean plus
+`errors` with remedies. `--live` requires at least one successful agent probe.
+
 ---
 
 ## Built-in Instruments
