@@ -9,16 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **A legacy zone abbreviation in a reset message reads the same on every
-  host (GH #608).** `EST`, `MST`, `HST`, `CET`, `MET`, `EET` and `WET` are
-  "backward" names in the tz database, which newer systems ship in a separate
-  package. Where it was installed, `reset at … (EST)` was read at UTC-5; where
-  it was not, the same message became an unknown clock (a 60-second recheck),
-  or with no parentheses was ignored and the profile's clock used. CI ran on
-  such a host and failed one test. The seven names are now read as the zones
-  they have always meant (three fixed offsets; four that follow European
-  summer time) without asking the host. On a host that has the names nothing
-  changes.
+- **A legacy zone abbreviation in a reset message is read on hosts that
+  lack the name (GH #608).** `EST`, `MST`, `HST`, `CET`, `MET`, `EET` and
+  `WET` are "backward" names in the tz database, which newer systems ship in
+  a separate package. Where it was installed, `reset at … (EST)` was read at
+  UTC-5; where it was not, the same message became an unknown clock (a
+  60-second recheck), or with no parentheses was ignored and the profile's
+  clock used. CI ran on such a host and failed one test. Where the host has
+  the name, its zone is used exactly as before. Only where the host lacks
+  it: `EST`, `MST` and `HST` are read as their fixed offsets, and `CET`,
+  `MET`, `EET` and `WET` as `Europe/Brussels`, `Europe/Brussels`,
+  `Europe/Athens` and `Europe/Lisbon`, whose offsets are the same for
+  current dates (checked hourly, 2020 through 2030) and can differ for dates
+  long past. If that modern zone is missing too, behaviour is as before.
 
 - **A directory deleted during a stale check no longer ends the baton loop
   (GH #627).** The idle census walks the job workspace with `Path.rglob`,

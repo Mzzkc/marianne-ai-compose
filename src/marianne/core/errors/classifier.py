@@ -51,10 +51,13 @@ _UNRESOLVABLE_ZONE_ABBREVIATIONS = frozenset({
 })
 # Single-word zone names that the tz database keeps only as "backward"
 # compatibility names. Newer systems ship those in a separate package, so
-# `ZoneInfo("EST")` works on one host and not on the next. Each is read here
-# as the zone it has always meant, so a message means the same everywhere:
-# three fixed offsets, and four that follow European summer time.
-_LEGACY_ZONE_NAMES: dict[str, tzinfo | str] = {
+# `ZoneInfo("EST")` works on one host and not on the next. Where the host has
+# the name, the host's zone is used, as always. Only where it does NOT, the
+# name is read from this table, so a current message means the same there:
+# three fixed offsets, and four read as a modern zone with the same offsets
+# (identical hourly from 2020 through 2030; they can differ for dates long
+# past, which no live reset message states).
+_LEGACY_ZONE_FALLBACKS: dict[str, tzinfo | str] = {
     "EST": timezone(timedelta(hours=-5)),
     "MST": timezone(timedelta(hours=-7)),
     "HST": timezone(timedelta(hours=-10)),
@@ -116,13 +119,18 @@ def _zone_in_text(tail: str) -> tuple[tzinfo | None, bool]:
         return _fixed_offset(offset), True
     if token in _UNRESOLVABLE_ZONE_ABBREVIATIONS:
         return None, True
-    legacy = _LEGACY_ZONE_NAMES.get(token)
-    if isinstance(legacy, tzinfo):
-        return legacy, True
     if _TZ_KEY.fullmatch(token) or (token.isupper() and token.isalpha()):
         try:
-            return ZoneInfo(legacy or token), True
+            return ZoneInfo(token), True
         except (KeyError, ValueError, OSError):
+            fallback = _LEGACY_ZONE_FALLBACKS.get(token)
+            if isinstance(fallback, tzinfo):
+                return fallback, True
+            if fallback is not None:
+                try:
+                    return ZoneInfo(fallback), True
+                except (KeyError, ValueError, OSError):
+                    pass  # the modern zone is missing too: as before, below
             # Shaped like a tz key and not one. In parentheses it was meant as
             # a zone; a bare capitalised word (API, OK, N/A) was not.
             return None, in_parentheses

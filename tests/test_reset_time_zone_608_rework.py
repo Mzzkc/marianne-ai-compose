@@ -101,35 +101,67 @@ _LEGACY_ABBREVIATIONS = [
 _LEGACY_NAMES = frozenset({"EST", "MST", "HST", "CET", "MET", "EET", "WET"})
 
 
-@pytest.mark.parametrize(("suffix", "expected"), _LEGACY_ABBREVIATIONS)
-@pytest.mark.parametrize("legacy_names_installed", [True, False])
-def test_a_legacy_zone_abbreviation_does_not_depend_on_the_hosts_zone_files(
-    suffix, expected, legacy_names_installed, monkeypatch
-):
-    """These seven are "backward" names in the tz database, which newer
-    systems ship in a separate package. With it a message was read in the
-    zone; without it a parenthesised one became an unknown clock (a 60-second
-    recheck) and a bare one was ignored, so the profile's clock was used. The
-    meaning of a message must not depend on which packages the host has."""
+def _host(monkeypatch, *, missing=frozenset(), answers=None):
+    """Stand in for the host's zone database inside the classifier.
+
+    ``missing``: keys the host does not have. ``answers``: keys the host
+    resolves to a given zone. Everything else is the real database.
+    """
     from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
     from marianne.core.errors import classifier
 
-    looked_up: list[str] = []
+    asked: list[str] = []
 
-    def host_zone(key: str) -> ZoneInfo:
-        looked_up.append(key)
-        if not legacy_names_installed and key in _LEGACY_NAMES:
-            raise ZoneInfoNotFoundError(key)  # a host without the legacy package
+    def lookup(key: str):
+        asked.append(key)
+        if key in missing:
+            raise ZoneInfoNotFoundError(key)
+        if answers and key in answers:
+            return answers[key]
         return ZoneInfo(key)
 
-    monkeypatch.setattr(classifier, "ZoneInfo", host_zone)
+    monkeypatch.setattr(classifier, "ZoneInfo", lookup)
+    return asked
+
+
+@pytest.mark.parametrize(("suffix", "expected"), _LEGACY_ABBREVIATIONS)
+def test_a_legacy_zone_abbreviation_is_read_where_the_host_lacks_the_name(
+    suffix, expected, monkeypatch
+):
+    """These seven are "backward" names in the tz database, which newer
+    systems ship in a separate package. Without it a parenthesised one became
+    an unknown clock (a 60-second recheck) and a bare one was ignored, so the
+    profile's clock was used. A current message must mean the same there."""
+    _host(monkeypatch, missing=_LEGACY_NAMES)
     assert wait(MESSAGE + suffix, "+08:00") == expected
-    assert not _LEGACY_NAMES.intersection(looked_up)  # never asked of the host
 
 
-def test_summer_time_is_kept_for_the_european_abbreviations():
-    """CET in July is UTC+2: these map to zones, not to fixed offsets."""
+@pytest.mark.parametrize("name", sorted(_LEGACY_NAMES))
+def test_where_the_host_has_the_name_the_hosts_zone_is_used(name, monkeypatch):
+    """Nothing changes on a host that has the legacy names: the host is asked
+    first and its answer is used as it is, whatever the table says."""
+    from datetime import timezone
+
+    odd = timezone(timedelta(hours=3, minutes=30))  # no table entry means this
+    asked = _host(monkeypatch, answers={name: odd})
+    # 07:34:25 at +03:30 is 04:04:25 UTC: 8h11m08s after OBSERVED.
+    assert wait(MESSAGE + f" ({name})", "+08:00") == 29468
+    assert asked == [name]
+
+
+def test_without_the_legacy_name_and_without_its_modern_zone_it_is_as_before(monkeypatch):
+    """The four European names fall back to a modern zone. If the host lacks
+    that too, the old behaviour stands: unknown clock in parentheses, ignored
+    when bare."""
+    _host(monkeypatch, missing=_LEGACY_NAMES | {"Europe/Brussels"})
+    assert wait(MESSAGE + " (CET)", "+08:00") == RECHECK
+    assert wait(MESSAGE + " CET", "+08:00") == PROVIDER
+
+
+def test_summer_time_is_kept_for_the_european_abbreviations(monkeypatch):
+    """CET in July is UTC+2: the fallback is a zone, not a fixed offset."""
+    _host(monkeypatch, missing=_LEGACY_NAMES)
     july = datetime(2026, 7, 8, 19, 53, 17, tzinfo=UTC)
     # 07:34:25 CEST on 9 July is 05:34:25 UTC: 9h41m08s after `july`.
     assert wait(STEM + "2026-07-09 07:34:25 CET", "+08:00", july) == 34868
