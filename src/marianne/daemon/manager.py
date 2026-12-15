@@ -953,6 +953,7 @@ class JobManager:
         # Initialize the baton execution engine with the shared registry.
         self._baton_adapter = BatonAdapter(
             event_bus=self._event_bus,
+            shutdown_requested_fn=lambda: self._shutting_down,
             max_concurrent_sheets=self._config.max_concurrent_sheets,
             persist_callback=self._on_baton_persist,
             # #200: feed learned patterns into prompts. The hub is started at

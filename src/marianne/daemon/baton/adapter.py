@@ -623,11 +623,14 @@ class BatonAdapter:
         diagnostic_snapshot_fn: DiagnosticSnapshotFn | None = None,
         flow_pause_callback: FlowPauseCallback | None = None,
         flow_concert_callback: FlowConcertCallback | None = None,
+        shutdown_requested_fn: Callable[[], bool] | None = None,
     ) -> None:
         """Initialize the BatonAdapter.
 
         Args:
             event_bus: Optional EventBus for publishing events to subscribers.
+            shutdown_requested_fn: Read-only manager stop intent, sampled on
+                cancellation. None means no manager request (standalone use).
             max_concurrent_sheets: Global concurrency ceiling for dispatch.
             state_sync_callback: Deprecated — kept for backward compat.
                 Phase 2 uses persist_callback instead.
@@ -664,6 +667,7 @@ class BatonAdapter:
         self._rate_limit_reporter = rate_limit_reporter
         self._diagnostic_snapshot_fn = diagnostic_snapshot_fn
         self._flow_pause_callback = flow_pause_callback
+        self._shutdown_requested_fn = shutdown_requested_fn
         self._flow_concert_callback = flow_concert_callback
         self._flow_pause_announced: set[str] = set()
         # Deprecated compat attributes — tests set/read these directly
@@ -5728,6 +5732,7 @@ class BatonAdapter:
 
         # A fresh run() starts healthy; a previous fault does not carry over.
         self._loop_fault = None
+        requested_cancellation = False
         self._handler_failures.clear()
         self._running = True
         _logger.info("adapter.started")
@@ -5879,6 +5884,11 @@ class BatonAdapter:
                 self._check_completions()
 
         except asyncio.CancelledError:
+            # Snapshot manager intent at cancellation, before awaited cleanup.
+            # A queued ShutdownRequested alone says nothing about who stopped us.
+            requested_cancellation = (
+                self._shutdown_requested_fn is not None and self._shutdown_requested_fn()
+            )
             _logger.info("adapter.cancelled")
             raise
         except Exception as exc:
@@ -5915,11 +5925,14 @@ class BatonAdapter:
             self._running = False
             # Every exit passes here, so liveness is settled from the one fact
             # that defines it — was a shutdown REQUESTED? — not from which
-            # exception happened to be caught above. ``_shutting_down`` is the
-            # baton's own flag, set by ShutdownRequested; anything else that
-            # ends the loop is a fault, including a BaseException no
-            # ``except Exception`` clause sees.
-            if not self._baton._shutting_down and self._loop_fault is None:
+            # exception happened to be caught above. A consumed shutdown or
+            # cancellation requested by the manager is normal. Anything else
+            # is a fault, including a BaseException no Exception clause sees.
+            if (
+                not self._baton._shutting_down
+                and not requested_cancellation
+                and self._loop_fault is None
+            ):
                 self._loop_fault = "the baton event loop stopped without a shutdown request"
                 _logger.error(
                     "adapter.loop_ended_unexpectedly",
