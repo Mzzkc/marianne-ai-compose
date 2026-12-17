@@ -372,6 +372,7 @@ class JobMeta:
     # start of a hold still in force; ``held_seconds`` sums the holds that ended.
     held_since: float | None = field(default=None, repr=False)
     held_seconds: float = field(default=0.0, repr=False)
+    hold_unreadable_logged: bool = field(default=False, repr=False)
     max_wall_seconds: float | None = None
     wall_deadline_at: float | None = None
     terminal_reason: str | None = None
@@ -6252,15 +6253,25 @@ class JobManager:
         timeout" twenty hours into a day-long hold with nothing run). The hold
         is sampled by the ceiling's watchdog, so it starts and ends within one
         sample interval of the baton's own state.
+
+        A score with an absolute tick deadline is never held: see below.
         """
         adapter = self._baton_adapter
         held = False
-        if adapter is not None:
+        # A recurring tick's window is absolute (``wall_deadline_at``, GH
+        # #435): pending time, pauses and holds all consume it, and its outer
+        # bound ignores them. Its charge never stops, so status never says so.
+        if adapter is not None and meta.wall_deadline_at is None:
             try:
                 # ``is True``: a test double that answers with a mock is not a hold.
                 held = adapter.is_job_held_by_rate_limit(job_id) is True
             except Exception:  # noqa: BLE001 — the ceiling must keep working; unknown reads as not held
-                _logger.warning("job.rate_limit_hold_unreadable", job_id=job_id, exc_info=True)
+                # Once per job: the watchdog samples every few seconds.
+                if not meta.hold_unreadable_logged:
+                    meta.hold_unreadable_logged = True
+                    _logger.warning(
+                        "job.rate_limit_hold_unreadable", job_id=job_id, exc_info=True
+                    )
         if held and meta.held_since is None:
             meta.held_since = now
             _logger.info(

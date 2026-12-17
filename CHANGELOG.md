@@ -15,11 +15,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was failed "exceeded timeout" with nothing run: twenty-two jobs, twenty
   hours into a day-long hold. A job with nothing in flight, no retry due,
   and every sheet it could run next held by a rate limit is now not charged
-  for that time, the same way PAUSED and FERMATA are not. The job's status
-  shows `deadline.charge_held_by: rate_limit` while the charge is stopped.
-  The hold is sampled every few seconds, so up to one sample interval at
-  each end is still charged. A score's own `schedule.max_wall_seconds`
-  deadline is wall-clock and is unchanged.
+  for that time, the same way PAUSED and FERMATA are not. "In flight" is
+  judged by the musician's task as well as the sheet's status, so a job with
+  a musician still working stays charged. While the charge is stopped,
+  `mzt status` prints "Job timeout: not charged while waiting for a rate
+  limit" and `mzt status --json` carries `deadline.charge_held_by:
+  "rate_limit"`; before this change `mzt status` dropped the whole
+  `deadline` block. The hold is sampled every few seconds, so up to one
+  sample interval at each end is not exact. Two limits of the change: a
+  recurring score's tick is still wall-clock in full (its
+  `schedule.max_wall_seconds` window, and `job_timeout_seconds` within it,
+  run through a hold as they run through a pause), and a one-shot job held
+  by a limit that keeps re-arming now waits until the limit ends or someone
+  cancels it, as a paused job does.
 
 - **A rate limit on one model no longer holds every model on the instrument
   (GH #640).** One instrument profile can serve several providers. A limit

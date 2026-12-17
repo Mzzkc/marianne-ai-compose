@@ -56,7 +56,7 @@ from marianne.daemon.exceptions import (
     DaemonProtocolError,
     DaemonUnresponsiveError,
 )
-from marianne.daemon.types import ScheduleStatus
+from marianne.daemon.types import JobDeadlineStatus, ScheduleStatus
 
 from ..helpers import (
     ErrorMessages,
@@ -302,6 +302,7 @@ async def _status_job(
 
     params = {"job_id": job_id, "workspace": ws_str}
     schedule: dict[str, Any] | None = None
+    deadline: dict[str, Any] | None = None
     try:
         routed, result = await try_daemon_route("job.status", params)
     except JobSubmissionError:
@@ -334,6 +335,7 @@ async def _status_job(
         try:
             found_job = CheckpointState.model_validate(result)
             schedule = _public_schedule(result.get("schedule"))
+            deadline = _public_deadline(result.get("deadline"))
         except Exception:  # noqa: BLE001 — structured logger reports checkpoint_model_validate_fallback
             _logger.debug("checkpoint_model_validate_fallback", exc_info=True)
             _output_meta_status(result, json_output)
@@ -361,11 +363,11 @@ async def _status_job(
 
     # Output as JSON if requested
     if json_output:
-        _output_status_json(found_job, schedule=schedule)
+        _output_status_json(found_job, schedule=schedule, deadline=deadline)
         return
 
     # Display rich status output
-    _output_status_rich(found_job, schedule=schedule)
+    _output_status_rich(found_job, schedule=schedule, deadline=deadline)
 
 
 async def _status_job_watch(
@@ -394,6 +396,7 @@ async def _status_job_watch(
         while True:
             found_job: CheckpointState | None = None
             schedule: dict[str, Any] | None = None
+            deadline: dict[str, Any] | None = None
 
             # Try conductor first
             ws_str = str(workspace) if workspace else None
@@ -424,6 +427,7 @@ async def _status_job_watch(
                 try:
                     found_job = CheckpointState.model_validate(result)
                     schedule = _public_schedule(result.get("schedule"))
+                    deadline = _public_deadline(result.get("deadline"))
                 except Exception:  # noqa: BLE001 — structured logger reports watch_checkpoint_model_validate_fallback
                     _logger.debug("watch_checkpoint_model_validate_fallback", exc_info=True)
                     console.clear()
@@ -451,9 +455,9 @@ async def _status_job_watch(
                     )
             else:
                 if json_output:
-                    _output_status_json(found_job, schedule=schedule)
+                    _output_status_json(found_job, schedule=schedule, deadline=deadline)
                 else:
-                    _output_status_rich(found_job, schedule=schedule)
+                    _output_status_rich(found_job, schedule=schedule, deadline=deadline)
 
                 # Show watch mode indicator
                 now = datetime.now(UTC)
@@ -893,6 +897,43 @@ def _public_schedule(raw: object) -> dict[str, Any] | None:
         return None
 
 
+def _public_deadline(raw: object) -> dict[str, Any] | None:
+    """Validate and return the conductor's deadline projection for a job.
+
+    The conductor attaches it beside the checkpoint state; the state model
+    does not carry it, so it travels separately, as the schedule does.
+    """
+    if raw is None:
+        return None
+    try:
+        return JobDeadlineStatus.model_validate(raw).model_dump(mode="json", exclude_none=True)
+    except (TypeError, ValueError) as exc:
+        _logger.warning("deadline_status_invalid", error_type=type(exc).__name__)
+        return None
+
+
+# Why the conductor's RUNNING budget is not being charged, in the reader's words.
+_CHARGE_HELD_LABELS = {"rate_limit": "waiting for a rate limit"}
+
+
+def _render_deadline_status(deadline: dict[str, Any]) -> None:
+    """Say so when the job timeout is not being charged (GH #641).
+
+    Silent while the budget is charged: that is the ordinary case.
+    """
+    held_by = deadline.get("charge_held_by")
+    if not held_by:
+        return
+    label = _CHARGE_HELD_LABELS.get(str(held_by), str(held_by))
+    remaining = deadline.get("effective_remaining_seconds")
+    left = (
+        f" ({format_duration(float(remaining))} of the budget left)"
+        if isinstance(remaining, int | float)
+        else ""
+    )
+    console.print(f"\n  Job timeout: not charged while {label}{left}")
+
+
 def _render_schedule_status(schedule: dict[str, Any]) -> None:
     """Render useful recurrence state without controller internals."""
     diagnostic = schedule.get("diagnostic")
@@ -1016,6 +1057,7 @@ def _output_status_json(
     job: CheckpointState,
     *,
     schedule: dict[str, Any] | None = None,
+    deadline: dict[str, Any] | None = None,
 ) -> None:
     """Output job status as JSON."""
     # Build a clean JSON representation
@@ -1169,6 +1211,8 @@ def _output_status_json(
 
     if schedule is not None:
         output["schedule"] = schedule
+    if deadline is not None:
+        output["deadline"] = deadline
 
     output_json(output)
 
@@ -2261,6 +2305,7 @@ def _output_status_rich(
     job: CheckpointState,
     *,
     schedule: dict[str, Any] | None = None,
+    deadline: dict[str, Any] | None = None,
 ) -> None:
     """Output job status with rich formatting."""
     status_color = StatusColors.get_job_color(job.status)
@@ -2300,6 +2345,8 @@ def _output_status_rich(
 
     if schedule is not None:
         _render_schedule_status(schedule)
+    if deadline is not None:
+        _render_deadline_status(deadline)
 
     # Progress bar
     console.print("\n[bold]Progress[/bold]")

@@ -2110,8 +2110,10 @@ with `instrument_config.timeout_seconds` and
 `stale_detection`, which measure the attempt rather than the calendar and so
 survive pauses and conductor restarts (GH #435). The conductor's
 `job_timeout_seconds` counts accumulated RUNNING time across resumes; paused
-time, downtime, and time a job can do nothing until a rate limit ends do not
-consume it (status shows `deadline.charge_held_by: rate_limit` meanwhile). Status diagnostics include the
+time, downtime, and time a one-shot job can do nothing until a rate limit ends
+do not consume it (`mzt status` says "Job timeout: not charged while waiting
+for a rate limit"; `--json` carries `deadline.charge_held_by`). A recurring
+score's tick is wall-clock throughout. Status diagnostics include the
 schedule's last due/run/outcome, next due, and deadline evidence.
 
 ### Preflight Sub-Config

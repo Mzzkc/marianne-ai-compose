@@ -1831,7 +1831,9 @@ class BatonCore:
         True when nothing of the job's is in flight or due on a timer of its
         own, and every sheet it could run next is held by a rate limit: a
         WAITING sheet, or a ready sheet whose route is limited. The conductor
-        does not charge such a job's RUNNING budget.
+        does not charge such a job's RUNNING budget. "In flight" is read from
+        sheet status and from the adapter's task authority, since a musician
+        can outlive its sheet's relabelling.
 
         Anything else that might move the job keeps it charged: a paused or
         pacing job (accounted for elsewhere), a busy flow, a scheduled retry,
@@ -1849,6 +1851,11 @@ class BatonCore:
             BatonSheetStatus.FERMATA,
         )
         if any(sheet.status in moving for sheet in job.sheets.values()):
+            return False
+        # Task authority, not the label: a rate limit relabels in-flight
+        # sheets WAITING while their musicians may still be running.
+        probe = self._active_execution_probe
+        if probe is not None and any(probe(job_id, num) for num in job.sheets):
             return False
         candidates = [
             sheet for sheet in job.sheets.values() if sheet.status == BatonSheetStatus.WAITING
