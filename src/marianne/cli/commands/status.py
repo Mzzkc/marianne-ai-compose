@@ -931,7 +931,9 @@ def _render_deadline_status(deadline: dict[str, Any]) -> None:
         if isinstance(remaining, int | float)
         else ""
     )
-    console.print(f"\n  Job timeout: not charged while {label}{left}")
+    # A newer conductor may name a reason this CLI has no label for; print it
+    # as written, never as markup.
+    console.print(f"\n  Job timeout: not charged while {escape(label)}{left}")
 
 
 def _render_schedule_status(schedule: dict[str, Any]) -> None:
@@ -960,11 +962,16 @@ def _output_meta_status(meta: dict[str, Any], json_output: bool) -> None:
     resolve to a loadable state backend.
     """
     schedule = _public_schedule(meta.get("schedule"))
+    deadline = _public_deadline(meta.get("deadline"))
     sanitized_meta = dict(meta)
     if schedule is None:
         sanitized_meta.pop("schedule", None)
     else:
         sanitized_meta["schedule"] = schedule
+    if deadline is None:
+        sanitized_meta.pop("deadline", None)
+    else:
+        sanitized_meta["deadline"] = deadline
     if json_output:
         output_json(sanitized_meta)
         return
@@ -990,6 +997,8 @@ def _output_meta_status(meta: dict[str, Any], json_output: bool) -> None:
         console.print(f"  Submitted: {_format_daemon_timestamp(submitted)}")
     if schedule is not None:
         _render_schedule_status(schedule)
+    if deadline is not None:
+        _render_deadline_status(deadline)
 
     console.print(
         "\n[dim]Full status unavailable — state file not yet written "

@@ -476,3 +476,52 @@ def test_an_unreadable_hold_is_logged_once_per_job(
 
     assert warnings == ["job.rate_limit_hold_unreadable"]
     assert meta.held_since is None
+
+
+# ---------------------------------------------------------------------------
+# Found by the second-round review
+# ---------------------------------------------------------------------------
+
+
+def test_status_survives_a_hold_reason_it_does_not_know() -> None:
+    """A newer conductor may name a reason this CLI has no words for; print it as written."""
+    result = _status_result("some[/bold]reason")
+
+    text = " ".join(_mzt_status(result).split())
+
+    assert "Job timeout: not charged while some[/bold]reason" in text
+
+
+def test_status_for_a_job_with_no_checkpoint_yet_shows_the_stopped_charge() -> None:
+    """Before the first state write the conductor answers with job metadata only."""
+    meta: dict[str, object] = {
+        "job_id": "held",
+        "status": "running",
+        "config_path": "s.yaml",
+        "deadline": {
+            "daemon_limit_seconds": 100.0,
+            "effective_remaining_seconds": 90.0,
+            "elapsed_seconds": 510.0,
+            "charge_held_by": "rate_limit",
+        },
+    }
+
+    text = " ".join(_mzt_status(meta).split())
+
+    assert "Job timeout: not charged while waiting for a rate limit" in text
+
+
+def test_status_json_for_a_job_with_no_checkpoint_drops_a_malformed_deadline() -> None:
+    import json
+
+    meta: dict[str, object] = {
+        "job_id": "held",
+        "status": "running",
+        "config_path": "s.yaml",
+        "deadline": "not a deadline",
+    }
+
+    data = json.loads(_mzt_status(meta, "--json"))
+
+    assert "deadline" not in data
+    assert data["job_id"] == "held"
