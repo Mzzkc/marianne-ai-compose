@@ -2873,6 +2873,10 @@ class BatonAdapter:
                 if not task.done():
                     task.cancel()
 
+    def is_job_held_by_rate_limit(self, job_id: str) -> bool:
+        """Whether the job can do nothing until a rate limit ends (GH #641)."""
+        return self._baton.is_job_held_by_rate_limit(job_id)
+
     def has_job(self, job_id: str) -> bool:
         """Whether the baton is currently tracking this job.
 

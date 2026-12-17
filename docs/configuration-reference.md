@@ -1860,7 +1860,7 @@ These are the fields most users will configure:
 |-------|------|---------|-------------|-------------|
 | `max_concurrent_jobs` | `int` | `15` | `1–50` | Maximum jobs executing simultaneously |
 | `log_level` | `"debug" \| "info" \| "warning" \| "error"` | `"info"` | | Daemon log level |
-| `job_timeout_seconds` | `float` | `86400.0` | `>= 60` | Maximum accumulated RUNNING time per score (24 hours default); pause and conductor downtime do not spend it. |
+| `job_timeout_seconds` | `float` | `86400.0` | `>= 60` | Maximum accumulated RUNNING time per score (24 hours default); pause, conductor downtime and waiting out a rate limit do not spend it. |
 | `learning.enabled` | `bool` | `true` | | Semantic learning on/off |
 | `learning.instrument` | `str` | `"claude-code"` | | Which instrument powers semantic analysis |
 | `profiler.enabled` | `bool` | `true` | | Resource monitoring on/off |
@@ -2110,7 +2110,8 @@ with `instrument_config.timeout_seconds` and
 `stale_detection`, which measure the attempt rather than the calendar and so
 survive pauses and conductor restarts (GH #435). The conductor's
 `job_timeout_seconds` counts accumulated RUNNING time across resumes; paused
-time and downtime do not consume it. Status diagnostics include the
+time, downtime, and time a job can do nothing until a rate limit ends do not
+consume it (status shows `deadline.charge_held_by: rate_limit` meanwhile). Status diagnostics include the
 schedule's last due/run/outcome, next due, and deadline evidence.
 
 ### Preflight Sub-Config

@@ -337,6 +337,20 @@ def _memory_user() -> str:
         return f"uid{os.getuid()}"
 
 
+def _charged_running_seconds(meta: JobMeta, now: float) -> float:
+    """RUNNING time charged to a job so far: closed intervals plus the open one.
+
+    Time the job was held by a rate limit inside the open interval is not
+    charged (GH #641), the same way a PAUSED interval never is (GH #504).
+    """
+    if meta.running_started_at is None:
+        return meta.running_seconds
+    held = meta.held_seconds
+    if meta.held_since is not None:
+        held += max(0.0, now - meta.held_since)
+    return meta.running_seconds + max(0.0, now - meta.running_started_at - held)
+
+
 @dataclass
 class JobMeta:
     """Metadata tracked per job in the manager."""
@@ -353,6 +367,11 @@ class JobMeta:
     schedule_id: str | None = None
     running_seconds: float = 0.0
     running_started_at: float | None = field(default=None, repr=False)
+    # Within the open RUNNING interval: time not charged because the job could
+    # do nothing until a rate limit ended (GH #641). ``held_since`` is the
+    # start of a hold still in force; ``held_seconds`` sums the holds that ended.
+    held_since: float | None = field(default=None, repr=False)
+    held_seconds: float = field(default=0.0, repr=False)
     max_wall_seconds: float | None = None
     wall_deadline_at: float | None = None
     terminal_reason: str | None = None
@@ -1629,9 +1648,7 @@ class JobManager:
         running_seconds: float | None = None
         if meta is not None and meta.status is DaemonJobStatus.RUNNING:
             if status is not DaemonJobStatus.RUNNING and meta.running_started_at is not None:
-                running_seconds = meta.running_seconds + max(
-                    0.0, sampled_at - meta.running_started_at
-                )
+                running_seconds = _charged_running_seconds(meta, sampled_at)
 
         # 1. Persistent registry (fallible — do this first).
         await self._registry.update_status(
@@ -1649,8 +1666,12 @@ class JobManager:
             if running_seconds is not None:
                 meta.running_seconds = running_seconds
                 meta.running_started_at = None
+                meta.held_since = None
+                meta.held_seconds = 0.0
             elif status is DaemonJobStatus.RUNNING and meta.status is not DaemonJobStatus.RUNNING:
                 meta.running_started_at = sampled_at
+                meta.held_since = None
+                meta.held_seconds = 0.0
             meta.status = status
             if error_message is not None:
                 meta.error_message = error_message
@@ -3464,11 +3485,9 @@ class JobManager:
         now_epoch = self._wall_clock()
         daemon_limit = float(self._config.job_timeout_seconds)
         running_elapsed = (
-            meta.running_seconds + max(
-                0.0, self._monotonic_clock() - meta.running_started_at
-            )
-            if meta is not None and meta.running_started_at is not None
-            else (meta.running_seconds if meta is not None else record_running_seconds)
+            _charged_running_seconds(meta, self._monotonic_clock())
+            if meta is not None
+            else record_running_seconds
         )
         daemon_remaining = max(0.0, daemon_limit - running_elapsed)
         score_remaining = (
@@ -3492,6 +3511,9 @@ class JobManager:
             terminal_reason=terminal_reason,
             cleanup_outcome=cleanup_outcome,
             diagnostic=diagnostic,
+            charge_held_by=(
+                "rate_limit" if meta is not None and meta.held_since is not None else None
+            ),
         )
         if max_wall_seconds is not None:
             data["max_wall_seconds"] = max_wall_seconds
@@ -6222,6 +6244,42 @@ class JobManager:
         """
         return budget if meta.wall_deadline_at is not None else None
 
+    def _sample_rate_limit_hold(self, job_id: str, meta: JobMeta, now: float) -> None:
+        """Open or close the job's rate-limit hold from what the baton says now.
+
+        A RUNNING job that can do nothing until a rate limit ends is not
+        charged for the wait (GH #641: twenty-two jobs were failed "exceeded
+        timeout" twenty hours into a day-long hold with nothing run). The hold
+        is sampled by the ceiling's watchdog, so it starts and ends within one
+        sample interval of the baton's own state.
+        """
+        adapter = self._baton_adapter
+        held = False
+        if adapter is not None:
+            try:
+                # ``is True``: a test double that answers with a mock is not a hold.
+                held = adapter.is_job_held_by_rate_limit(job_id) is True
+            except Exception:  # noqa: BLE001 — the ceiling must keep working; unknown reads as not held
+                _logger.warning("job.rate_limit_hold_unreadable", job_id=job_id, exc_info=True)
+        if held and meta.held_since is None:
+            meta.held_since = now
+            _logger.info(
+                "job.charge_held",
+                job_id=job_id,
+                reason="rate_limit",
+                charged_seconds=round(_charged_running_seconds(meta, now), 1),
+            )
+        elif not held and meta.held_since is not None:
+            held_for = max(0.0, now - meta.held_since)
+            meta.held_seconds += held_for
+            meta.held_since = None
+            _logger.info(
+                "job.charge_resumed",
+                job_id=job_id,
+                reason="rate_limit",
+                held_seconds=round(held_for, 1),
+            )
+
     async def _hold_aware(
         self,
         job_id: str,
@@ -6232,7 +6290,8 @@ class JobManager:
         """Run ``coro`` under the conductor ceiling, charging RUNNING time only.
 
         ``job_timeout_seconds`` is documented as accumulated RUNNING time:
-        pauses and conductor downtime do not spend it. The plain
+        pauses, conductor downtime and time held by a rate limit (GH #641) do
+        not spend it. The plain
         ``asyncio.wait_for`` bound counted wall-clock from activation, so a
         job PAUSED by the operator or holding a FERMATA for a composer was
         failed at the ceiling as "exceeded timeout" while nothing executed
@@ -6255,7 +6314,9 @@ class JobManager:
                     and meta.status is DaemonJobStatus.RUNNING
                     and meta.running_started_at is not None
                 ):
-                    charged += max(0.0, self._monotonic_clock() - meta.running_started_at)
+                    now = self._monotonic_clock()
+                    self._sample_rate_limit_hold(job_id, meta, now)
+                    charged = _charged_running_seconds(meta, now)
                 remaining = ceiling - charged
                 if remaining <= 0:
                     task.cancel()

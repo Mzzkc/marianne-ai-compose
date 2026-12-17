@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A job held by a rate limit is no longer charged against
+  `job_timeout_seconds` (GH #641).** The budget is RUNNING time, and a job
+  whose every runnable sheet is held by a rate limit stays RUNNING, so it
+  was failed "exceeded timeout" with nothing run: twenty-two jobs, twenty
+  hours into a day-long hold. A job with nothing in flight, no retry due,
+  and every sheet it could run next held by a rate limit is now not charged
+  for that time, the same way PAUSED and FERMATA are not. The job's status
+  shows `deadline.charge_held_by: rate_limit` while the charge is stopped.
+  The hold is sampled every few seconds, so up to one sample interval at
+  each end is still charged. A score's own `schedule.max_wall_seconds`
+  deadline is wall-clock and is unchanged.
+
 - **A rate limit on one model no longer holds every model on the instrument
   (GH #640).** One instrument profile can serve several providers. A limit
   reported by one model used to hold the whole instrument: ready sheets on

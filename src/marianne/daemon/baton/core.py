@@ -1825,6 +1825,40 @@ class BatonCore:
         job = self._jobs.get(job_id)
         return job.paused if job is not None else False
 
+    def is_job_held_by_rate_limit(self, job_id: str) -> bool:
+        """Whether a job can do nothing until a rate limit ends (GH #641).
+
+        True when nothing of the job's is in flight or due on a timer of its
+        own, and every sheet it could run next is held by a rate limit: a
+        WAITING sheet, or a ready sheet whose route is limited. The conductor
+        does not charge such a job's RUNNING budget.
+
+        Anything else that might move the job keeps it charged: a paused or
+        pacing job (accounted for elsewhere), a busy flow, a scheduled retry,
+        a ready sheet on a free route.
+        """
+        job = self._jobs.get(job_id)
+        if job is None or job.paused or job.pacing_active:
+            return False
+        if job.flow is not None and job.flow.busy():
+            return False
+        moving = (
+            BatonSheetStatus.DISPATCHED,
+            BatonSheetStatus.IN_PROGRESS,
+            BatonSheetStatus.RETRY_SCHEDULED,
+            BatonSheetStatus.FERMATA,
+        )
+        if any(sheet.status in moving for sheet in job.sheets.values()):
+            return False
+        candidates = [
+            sheet for sheet in job.sheets.values() if sheet.status == BatonSheetStatus.WAITING
+        ]
+        candidates.extend(self.get_ready_sheets(job_id))
+        return bool(candidates) and all(
+            self.route_limited(sheet.instrument_name or "", sheet.model)
+            for sheet in candidates
+        )
+
     def is_job_complete(self, job_id: str) -> bool:
         """Check if all sheets in a job are in terminal state."""
         job = self._jobs.get(job_id)

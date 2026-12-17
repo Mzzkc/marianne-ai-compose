@@ -217,7 +217,7 @@ definition the conductor never read is refused at submit with both paths named
 |-------|------|---------|-------------|
 | `max_concurrent_jobs` | `int` | `15` | Max simultaneous jobs (1–50) |
 | `log_level` | `str` | `"info"` | One of: `debug`, `info`, `warning`, `error` |
-| `job_timeout_seconds` | `float` | `86400.0` | Max accumulated RUNNING time per job (24 hours); PAUSED and FERMATA holds are not charged (GH #504) |
+| `job_timeout_seconds` | `float` | `86400.0` | Max accumulated RUNNING time per job (24 hours); PAUSED and FERMATA holds (GH #504) and time with nothing to do until a rate limit ends (GH #641) are not charged |
 | `learning.enabled` | `bool` | `true` | Semantic learning on/off |
 | `profiler.enabled` | `bool` | `true` | Resource monitoring on/off |
 

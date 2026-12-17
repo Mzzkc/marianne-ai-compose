@@ -624,8 +624,9 @@ class DaemonConfig(BaseModel):
         default=86400.0,
         ge=60.0,
         description="Maximum accumulated RUNNING time for a single job. "
-        "Time spent PAUSED, holding a FERMATA for a composer, or across conductor "
-        "downtime is not charged (GH #504); a job whose RUNNING time exceeds the "
+        "Time spent PAUSED, holding a FERMATA for a composer, across conductor "
+        "downtime (GH #504), or with nothing to do until a rate limit ends "
+        "(GH #641) is not charged; a job whose RUNNING time exceeds the "
         "limit is cancelled with FAILED status and the reason 'timed_out'. "
         "Default is 24 hours (86400s). Set higher for known long-running jobs.",
     )
