@@ -123,6 +123,19 @@ class DispatchConfig:
         resolved = self.route_model(instrument, model)
         return resolved is None or resolved in held
 
+    def held_model(self, instrument: str, model: str | None) -> str | None:
+        """The model whose own hold holds this route, or None.
+
+        None when the hold is instrument-wide, or the route's model is
+        unknown: then no single model is the reason and none is named.
+        """
+        if instrument in self.rate_limited_instruments:
+            return None
+        resolved = self.route_model(instrument, model)
+        if resolved is not None and resolved in self.rate_limited_models.get(instrument, ()):
+            return resolved
+        return None
+
     def limited_routes(self) -> list[str]:
         """Every held route as people read it: ``instrument`` or ``instrument:model``."""
         routes = sorted(self.rate_limited_instruments)
@@ -263,7 +276,7 @@ def _reorder_chain(
 def _held_route(config: DispatchConfig, instrument: str, model: str | None) -> dict[str, object]:
     """What a rate-limit skip records: the instrument, and the model when it is known."""
     held: dict[str, object] = {"instrument": instrument}
-    resolved = config.route_model(instrument, model)
+    resolved = config.held_model(instrument, model)
     if resolved is not None:
         held["model"] = resolved
     return held
@@ -673,7 +686,7 @@ async def dispatch_ready(
                         sheet=sheet,
                         reason="rate_limited",
                         skip_key="rate_limited:" + route_label(
-                            instrument, config.route_model(instrument, sheet.model)
+                            instrument, config.held_model(instrument, sheet.model)
                         ),
                         details=_held_route(config, instrument, sheet.model),
                     )
@@ -699,7 +712,7 @@ async def dispatch_ready(
                             sheet=sheet,
                             reason="rate_limited",
                             skip_key="rate_limited:" + route_label(
-                                instrument, config.route_model(instrument, sheet.model)
+                                instrument, config.held_model(instrument, sheet.model)
                             ),
                             details=_held_route(config, instrument, sheet.model),
                         )

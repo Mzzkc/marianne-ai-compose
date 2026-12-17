@@ -29,6 +29,7 @@ from typing import Any, Literal
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.progress import (
     BarColumn,
@@ -1620,7 +1621,7 @@ def _render_dispatch_waits(job: CheckpointState) -> None:
             if sheet.dispatch_blocked_at
             else ""
         )
-        console.print(f"  Sheet {sheet_num}: [yellow]{wait}[/yellow][dim]{at}[/dim]")
+        console.print(f"  Sheet {sheet_num}: [yellow]{escape(wait)}[/yellow][dim]{at}[/dim]")
     if len(waits) > 20:
         console.print(f"  [dim]... and {len(waits) - 20} more dispatch waits[/dim]")
 
@@ -2413,7 +2414,8 @@ def _show_active_rate_limits_sync() -> None:
         if lines:
             console.print("  [bold]Active limits:[/bold]")
             for line in lines:
-                console.print(f"    [yellow]{line}[/yellow]")
+                # The line names a model; model names carry brackets.
+                console.print(f"    [yellow]{escape(line)}[/yellow]")
     except Exception:  # noqa: BLE001 — fail-open: rate-limit info is extra, never blocks status
         _logger.debug("status.rate_limit_info_unavailable", exc_info=True)
 

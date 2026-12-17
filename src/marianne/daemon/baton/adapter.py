@@ -5426,7 +5426,7 @@ class BatonAdapter:
         if self._rate_limit_reporter is None:
             return
         try:
-            if event.model is None:
+            if not event.model:
                 await self._rate_limit_reporter(
                     event.instrument,
                     event.wait_seconds,

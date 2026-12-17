@@ -411,35 +411,148 @@ async def test_late_result_after_moving_to_the_instruments_other_model_stays_pen
     Same instrument name, different route. Parking it WAITING would leave it
     idle until model A's hold ends, with nothing holding the route it is on.
     """
-    from marianne.daemon.baton.events import SheetAttemptResult
-
     sheets = {n: _sheet(n, MODEL_A, fallbacks=[(HARNESS, MODEL_B)]) for n in (1, 2)}
     baton = _baton(sheets)
-    for sheet in sheets.values():
-        sheet.status = BatonSheetStatus.DISPATCHED
+    _result, seen = await _dispatch(baton)
+    assert seen == [(1, HARNESS, MODEL_A), (2, HARNESS, MODEL_A)]
 
-    def refused(num: int) -> SheetAttemptResult:
-        return SheetAttemptResult(
-            job_id="j1",
-            sheet_num=num,
-            instrument_name=HARNESS,
-            attempt=1,
-            execution_success=False,
-            rate_limited=True,
-            rate_limit_wait_seconds=86400.0,
-            model_used=MODEL_A,
-            validations_total=1,
-        )
-
-    await baton.handle_event(refused(1))
-    while not baton.inbox.empty():
-        await baton.handle_event(baton.inbox.get_nowait())
+    await baton.handle_event(_refused(1, MODEL_A))
+    await _drain(baton)
     assert [(s.model, s.status) for s in sheets.values()] == [
         (MODEL_B, BatonSheetStatus.PENDING)
     ] * 2
 
-    await baton.handle_event(refused(2))
+    await baton.handle_event(_refused(2, MODEL_A))
+    await _drain(baton)
+
+    assert (sheets[2].model, sheets[2].status) == (MODEL_B, BatonSheetStatus.PENDING)
+
+
+# ---------------------------------------------------------------------------
+# Found by independent review of the first version of this change
+# ---------------------------------------------------------------------------
+
+
+def test_exhausted_chain_can_wait_on_a_route_a_capacity_move_promoted() -> None:
+    """After a capacity move the route the sheet stands on is still a candidate.
+
+    Authored ``H:A -> O:A -> H:B -> L``; a capacity move promoted ``H:B``. The
+    live layout then names ``H:B`` nowhere in ``primary_identity`` or the
+    fallback list, so the wait must read the authored chain.
+    """
+    from marianne.daemon.baton.dispatch import _configured_chain, _reorder_chain
+
+    sheet = _sheet(1, MODEL_A, fallbacks=[(OTHER, MODEL_A), (HARNESS, MODEL_B), (LAST, None)])
+    baton = _baton({1: sheet})
+    _reorder_chain(sheet, _configured_chain(sheet), 2, reason="capacity")
+    assert (sheet.instrument_name, sheet.model) == (HARNESS, MODEL_B)
+    baton._handle_rate_limit_hit(_hit(MODEL_B, wait=100.0))
+    baton._handle_rate_limit_hit(_hit(MODEL_A, instrument=OTHER, wait=300.0))
+    baton._handle_rate_limit_hit(_hit(MODEL_A, wait=900.0))
+    baton._handle_rate_limit_hit(_hit(None, instrument=LAST, wait=1200.0))
+    sheet.normal_attempts = sheet.max_retries
+
+    assert baton._wait_for_earliest_rate_limit("j1", sheet) is True
+
+    assert (sheet.instrument_name, sheet.model) == (HARNESS, MODEL_B)
+    assert sheet.status is BatonSheetStatus.WAITING
+    baton._handle_rate_limit_expired(RateLimitExpired(instrument=HARNESS, model=MODEL_B))
+    assert sheet.status is BatonSheetStatus.PENDING
+
+
+def test_clearing_one_route_by_the_name_status_shows_clears_that_model_only() -> None:
+    """Status lists a held model as ``instrument:model``; that name must clear it."""
+    sheets = {1: _sheet(1, MODEL_A), 2: _sheet(2, MODEL_B)}
+    baton = _baton(sheets)
+    for sheet in sheets.values():
+        sheet.status = BatonSheetStatus.DISPATCHED
+    baton._handle_rate_limit_hit(_hit(MODEL_A))
+    baton._handle_rate_limit_hit(_hit(MODEL_B))
+
+    cleared = baton.clear_instrument_rate_limit(f"{HARNESS}:{MODEL_A}")
+
+    assert cleared == 1
+    assert baton.route_hold_expires_at(HARNESS, MODEL_A) is None
+    assert baton.route_hold_expires_at(HARNESS, MODEL_B) is not None
+    assert sheets[1].status is BatonSheetStatus.PENDING
+    assert sheets[2].status is BatonSheetStatus.WAITING
+
+
+def test_clearing_a_route_that_is_not_held_clears_nothing() -> None:
+    baton = _baton({1: _sheet(1, MODEL_A)})
+    baton._handle_rate_limit_hit(_hit(MODEL_A))
+
+    assert baton.clear_instrument_rate_limit(f"{HARNESS}:{MODEL_B}") == 0
+    assert baton.clear_instrument_rate_limit("no-such-instrument:x") == 0
+    assert baton.route_hold_expires_at(HARNESS, MODEL_A) is not None
+
+
+def _refused(num: int, model_used: str | None) -> Any:
+    from marianne.daemon.baton.events import SheetAttemptResult
+
+    return SheetAttemptResult(
+        job_id="j1",
+        sheet_num=num,
+        instrument_name=HARNESS,
+        attempt=1,
+        execution_success=False,
+        rate_limited=True,
+        rate_limit_wait_seconds=86400.0,
+        model_used=model_used,
+        validations_total=1,
+    )
+
+
+async def _drain(baton: BatonCore) -> None:
     while not baton.inbox.empty():
         await baton.handle_event(baton.inbox.get_nowait())
 
-    assert (sheets[2].model, sheets[2].status) == (MODEL_B, BatonSheetStatus.PENDING)
+
+@pytest.mark.asyncio
+async def test_hold_is_keyed_by_the_route_dispatched_not_by_the_backends_echo() -> None:
+    """A backend that reports the model under another name must not open a loop.
+
+    The baton dispatched ``harness:A``. If the hold were filed under the name
+    the backend echoed, nothing would hold ``harness:A`` and the sheet would be
+    dispatched into the limit again on every cycle.
+    """
+    baton = _baton({1: _sheet(1, MODEL_A)})
+    sheet = baton._jobs["j1"].sheets[1]
+    _result, seen = await _dispatch(baton)
+    assert seen == [(1, HARNESS, MODEL_A)]
+
+    await baton.handle_event(_refused(1, f"{MODEL_A}-as-the-harness-names-it"))
+    await _drain(baton)
+
+    assert baton.route_limited(HARNESS, MODEL_A)
+    assert sheet.status is BatonSheetStatus.WAITING
+    _result, seen_again = await _dispatch(baton)
+    assert seen_again == []
+
+
+@pytest.mark.asyncio
+async def test_an_instrument_wide_hold_is_not_labelled_as_a_models() -> None:
+    """The wait reason names a model only when the hold is that model's."""
+    baton = _baton({1: _sheet(1, None)})
+    baton.sync_default_models({HARNESS: MODEL_B})
+    sheet = baton._jobs["j1"].sheets[1]
+    baton._handle_rate_limit_hit(_hit(None))
+
+    result, _seen = await _dispatch(baton)
+
+    assert sheet.dispatch_blocked_details == {"instrument": HARNESS}
+    assert list(result.skipped_reasons) == [f"rate_limited:{HARNESS}"]
+
+
+@pytest.mark.asyncio
+async def test_a_hit_with_an_empty_model_name_holds_the_whole_instrument() -> None:
+    """A backend can report ``""`` for the model; that is "unknown", not a model."""
+    baton = _baton({1: _sheet(1, MODEL_A), 2: _sheet(2, None)})
+
+    baton._handle_rate_limit_hit(_hit(""))
+    _result, seen = await _dispatch(baton)
+
+    assert seen == []
+    assert HARNESS in baton.get_rate_limited_instruments()
+    baton._handle_rate_limit_expired(RateLimitExpired(instrument=HARNESS, model=""))
+    assert HARNESS not in baton.get_rate_limited_instruments()

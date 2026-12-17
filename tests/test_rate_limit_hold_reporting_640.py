@@ -223,7 +223,8 @@ def _profile() -> Any:
     )
 
 
-def _doctor(limits: dict[str, float | None]) -> dict[str, Any]:
+def _doctor(limits: dict[str, float | None], default: str | None = None) -> dict[str, Any]:
+    profile = _profile().model_copy(update={"default_model": default})
     with (
         patch(
             "marianne.cli.commands.doctor._check_conductor_status",
@@ -235,7 +236,7 @@ def _doctor(limits: dict[str, float | None]) -> dict[str, Any]:
         ),
         patch(
             "marianne.cli.commands.doctor._get_all_profiles",
-            return_value={HARNESS: _profile()},
+            return_value={HARNESS: profile},
         ),
         patch(
             "marianne.cli.commands.doctor.probe_profile",
@@ -249,16 +250,33 @@ def _doctor(limits: dict[str, float | None]) -> dict[str, Any]:
 
 
 def test_doctor_names_the_held_model_and_keeps_the_instrument_usable() -> None:
-    held = _doctor({f"{HARNESS}:{MODEL_A}": 3600.0})
-    whole = _doctor({HARNESS: 3600.0})
+    """Another model is held; the default still runs, so the instrument counts as runnable."""
+    held = _doctor({f"{HARNESS}:{MODEL_A}": 3600.0}, default=MODEL_B)
+    whole = _doctor({HARNESS: 3600.0}, default=MODEL_B)
 
     instrument = held["instruments"][0]
     assert instrument["rate_limited"] is False, "its other models still run"
     assert instrument["rate_limited_models"] == {MODEL_A: 3600.0}
+    assert instrument["default_model_rate_limited"] is False
     assert instrument["status"] == "warning"
     assert f"model {MODEL_A} rate-limited (clears in 1h 0m)" in instrument["detail"]
     # The only instrument is still usable, so "no instrument is ready" is not raised.
     assert held["errors_count"] == whole["errors_count"] - 1
+
+
+@pytest.mark.parametrize("default", [MODEL_A, None])
+def test_doctor_does_not_count_an_instrument_whose_default_model_is_held(
+    default: str | None,
+) -> None:
+    """A score that names no model would be held: with the default held, or unknown."""
+    held = _doctor({f"{HARNESS}:{MODEL_A}": 3600.0}, default=default)
+    whole = _doctor({HARNESS: 3600.0}, default=default)
+
+    instrument = held["instruments"][0]
+    assert instrument["rate_limited"] is False
+    assert instrument["default_model_rate_limited"] is True
+    assert instrument["rate_limited_models"] == {MODEL_A: 3600.0}
+    assert held["errors_count"] == whole["errors_count"], "not runnable, as when wholly limited"
 
 
 def test_doctor_whole_instrument_limit_reads_as_before() -> None:
@@ -275,6 +293,7 @@ def test_doctor_does_not_read_another_instruments_limit_as_this_ones_model() -> 
     data = _doctor({f"{HARNESS}-two:{MODEL_A}": 60.0, f"{HARNESS}:": 60.0})
 
     assert data["instruments"][0]["rate_limited_models"] == {}
+    assert data["instruments"][0]["default_model_rate_limited"] is False
     assert data["instruments"][0]["status"] == "ok"
 
 
@@ -409,3 +428,156 @@ def test_diagnose_wait_entry_names_the_held_model() -> None:
     assert _format_dispatch_wait_entry(entry) == (
         f"waiting for rate limit: {HARNESS} model {MODEL_A}"
     )
+
+
+# ---------------------------------------------------------------------------
+# Found by independent review of the first version of this change
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_mirror_clears_one_route_by_the_name_it_lists() -> None:
+    """``active_limits`` lists ``instrument:model``; that name clears that limit."""
+    coordinator = RateLimitCoordinator()
+    await coordinator.report_rate_limit(HARNESS, 600.0, "j1", 1, model=MODEL_A)
+    await coordinator.report_rate_limit(HARNESS, 600.0, "j1", 2, model=MODEL_B)
+
+    cleared = await coordinator.clear_limits(f"{HARNESS}:{MODEL_A}")
+
+    assert cleared == 1
+    assert list(coordinator.active_limits) == [f"{HARNESS}:{MODEL_B}"]
+
+
+_BRACKETED = ("big[1m]", "model[fast]", "odd[/bold]")
+
+
+def test_run_prints_bracketed_model_names_as_written() -> None:
+    """Model names carry brackets (``name[1m]``); Rich must not eat or choke on them."""
+    import importlib
+
+    run_module = importlib.import_module("marianne.cli.commands.run")
+
+    backends = {f"{HARNESS}:{name}": {"seconds_remaining": 60.0} for name in _BRACKETED}
+    with run_module.console.capture() as capture:
+        run_module._print_rate_limits(backends)
+    shown = capture.get()
+
+    for name in _BRACKETED:
+        assert f"Rate limit on {HARNESS}:{name}" in shown
+
+
+def test_status_prints_bracketed_model_names_as_written() -> None:
+    import importlib
+    from unittest.mock import AsyncMock
+
+    status_module = importlib.import_module("marianne.cli.commands.status")
+
+    backends = {f"{HARNESS}:{name}": {"seconds_remaining": 60.0} for name in _BRACKETED}
+    with (
+        patch("marianne.cli.helpers.query_rate_limits", new=AsyncMock(return_value=backends)),
+        status_module.console.capture() as capture,
+    ):
+        status_module._show_active_rate_limits_sync()
+    shown = capture.get()
+
+    for name in _BRACKETED:
+        assert f"Rate limit on {HARNESS}:{name}" in shown
+
+
+def test_status_wait_label_prints_bracketed_model_names_as_written() -> None:
+    import importlib
+
+    from marianne.core.checkpoint import CheckpointState, JobStatus, SheetState
+
+    status_module = importlib.import_module("marianne.cli.commands.status")
+    sheets = {}
+    for num, name in enumerate(_BRACKETED, start=1):
+        sheet = SheetState(sheet_num=num, instrument_name=HARNESS)
+        sheet.mark_dispatch_blocked("rate_limited", {"instrument": HARNESS, "model": name})
+        sheets[num] = sheet
+    job = CheckpointState(
+        job_id="j1", job_name="j1", total_sheets=3, status=JobStatus.RUNNING, sheets=sheets
+    )
+    with status_module.console.capture() as capture:
+        status_module._render_dispatch_waits(job)
+    shown = capture.get()
+
+    for name in _BRACKETED:
+        assert f"waiting for rate limit: {HARNESS} model {name}" in shown
+
+
+def test_doctor_prints_bracketed_model_names_as_written() -> None:
+    limits: dict[str, float | None] = {f"{HARNESS}:{name}": 60.0 for name in _BRACKETED}
+    with (
+        patch(
+            "marianne.cli.commands.doctor._check_conductor_status",
+            return_value=("running", 12345),
+        ),
+        patch(
+            "marianne.cli.commands.doctor._active_rate_limited_instruments",
+            return_value=limits,
+        ),
+        patch(
+            "marianne.cli.commands.doctor._get_all_profiles",
+            return_value={HARNESS: _profile()},
+        ),
+        patch(
+            "marianne.cli.commands.doctor.probe_profile",
+            return_value=ProfileProbe("ready", binary_path="/usr/bin/harness"),
+        ),
+    ):
+        result = runner.invoke(app, ["doctor"], env={"COLUMNS": "400"})
+    shown = " ".join(result.stdout.split())
+
+    assert result.exception is None or isinstance(result.exception, SystemExit), result.exception
+    for name in _BRACKETED:
+        assert f"model {name} rate-limited" in shown
+
+
+# ---------------------------------------------------------------------------
+# Found by the second independent review
+# ---------------------------------------------------------------------------
+
+
+def _profile_with_default(default: str | None) -> Any:
+    profile = _profile()
+    return profile.model_copy(update={"default_model": default})
+
+
+def _compile_offers(limits: dict[str, float | None], default: str | None) -> set[str]:
+    from marianne.cli.commands.compile import _doctor_available_instruments
+
+    with (
+        patch(
+            "marianne.cli.commands.doctor._active_rate_limited_instruments",
+            return_value=limits,
+        ),
+        patch(
+            "marianne.instruments.loader.load_all_profiles",
+            return_value={HARNESS: _profile_with_default(default)},
+        ),
+        patch(
+            "marianne.instruments.availability.probe_profile",
+            return_value=ProfileProbe("ready", binary_path="/usr/bin/harness"),
+        ),
+    ):
+        return _doctor_available_instruments()
+
+
+def test_compile_does_not_offer_an_instrument_whose_default_model_is_held() -> None:
+    """A compiled fleet names instruments, not models: it would run the default."""
+    assert _compile_offers({f"{HARNESS}:{MODEL_A}": 600.0}, MODEL_A) == set()
+
+
+def test_compile_offers_an_instrument_whose_held_model_is_not_its_default() -> None:
+    assert _compile_offers({f"{HARNESS}:{MODEL_A}": 600.0}, MODEL_B) == {HARNESS}
+
+
+def test_compile_does_not_offer_an_instrument_with_a_held_model_and_no_default() -> None:
+    """Unknown default: the baton would hold an unnamed sheet, so compile must not pick it."""
+    assert _compile_offers({f"{HARNESS}:{MODEL_A}": 600.0}, None) == set()
+
+
+def test_compile_whole_instrument_limit_is_excluded_as_before() -> None:
+    assert _compile_offers({HARNESS: 600.0}, MODEL_B) == set()
+    assert _compile_offers({}, None) == {HARNESS}

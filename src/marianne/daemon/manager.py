@@ -6025,7 +6025,7 @@ class JobManager:
         the baton's instrument state. Consumers: backpressure escalation,
         submit-time "clears in Ns" warnings, the (inactive) scheduler.
         """
-        if model is None:
+        if not model:
             await self._rate_coordinator.report_rate_limit(
                 instrument=instrument,
                 wait_seconds=wait_seconds,

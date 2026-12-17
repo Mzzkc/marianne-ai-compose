@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, NoReturn
 
 import typer
 import yaml
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
@@ -1053,7 +1054,8 @@ def _print_rate_limits(backends: dict[str, Any]) -> None:
             console.print()
             console.print("[bold]Active rate limits:[/bold]")
             for line in lines:
-                console.print(f"  [yellow]{line}[/yellow]")
+                # The line names a model; model names carry brackets.
+                console.print(f"  [yellow]{escape(line)}[/yellow]")
     except Exception:  # noqa: BLE001 — fail-open: rate-limit info is extra, never blocks run
         _logger.debug("run.rate_limit_info_unavailable", exc_info=True)
 

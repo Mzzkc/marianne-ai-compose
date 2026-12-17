@@ -24,7 +24,8 @@ def clear_rate_limits(
         "--instrument",
         "-i",
         help="Clear every rate limit on one instrument only (e.g. claude-cli): "
-        "the instrument's own and each of its models'",
+        "the instrument's own and each of its models'. Name instrument:model, "
+        "as status lists it, to clear one model's limit",
     ),
     json_output: bool = typer.Option(
         False,

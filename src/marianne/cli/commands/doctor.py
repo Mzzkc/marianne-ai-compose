@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 import typer
+from rich.markup import escape
 
 from marianne import __version__
 from marianne.cli.output import console as default_console
@@ -1010,6 +1011,11 @@ def doctor(
         # A limit on one model: the instrument's other models still run, so
         # the instrument stays usable and the model is named (GH #640).
         limited_models = _held_models(profile.name, active_rate_limits)
+        # A sheet that names no model runs the default. With the default held,
+        # or unknown while any model is held, the conductor holds such a sheet.
+        default_held = bool(limited_models) and (
+            not profile.default_model or profile.default_model in limited_models
+        )
         execution_status, execution_note = _profile_execution_state(profile)
         execution_ready = execution_status != "unsupported"
 
@@ -1038,7 +1044,12 @@ def doctor(
                 warnings.append(
                     f"Instrument {profile.name} model {limited_model} is rate-limited"
                 )
-            if not is_rate_limited and execution_ready and not profile.raw_prompt:
+            if (
+                not is_rate_limited
+                and not default_held
+                and execution_ready
+                and not profile.raw_prompt
+            ):
                 # A raw shell profile (`cli`) always "runs"; it is not an agent
                 # and must not make a fresh install read as ready.
                 ready_count += 1
@@ -1066,6 +1077,7 @@ def doctor(
             "rate_limited": is_rate_limited,
             "rate_limit_seconds_remaining": limit_seconds,
             "rate_limited_models": dict(limited_models),
+            "default_model_rate_limited": default_held,
         })
 
     if live:
@@ -1212,7 +1224,8 @@ def doctor(
     out.print("  [bold]Instruments:[/bold]")
     for inst in instrument_results:
         icon = _status_icon(inst["status"])
-        out.print(f"  {icon} {inst['name']:<24} {inst['detail']}")
+        # The detail names paths, URLs and model names; none of it is markup.
+        out.print(f"  {icon} {inst['name']:<24} {escape(str(inst['detail']))}")
 
     # Safety section
     if safety_warnings:

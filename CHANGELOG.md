@@ -19,9 +19,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that model on that instrument. A sheet that names no model is judged by
   its profile's `default_model`. A limit that names no model, or a sheet
   whose model cannot be resolved, is held instrument-wide as before.
-  `mzt clear-rate-limits -i NAME` clears every hold on the instrument.
-  `mzt status`, `mzt diagnose` and `mzt doctor` name the held model, and
-  doctor no longer counts the instrument as unusable. In
+  That includes the builtin `claude-code` and `codex-cli` profiles, which
+  have no default model: name the model in the score to keep their sheets
+  apart. `mzt clear-rate-limits -i NAME` clears every hold on the
+  instrument; `-i NAME:MODEL` clears one model's. A limit is charged to the
+  route the conductor dispatched, not to the model name a backend reports.
+  `mzt status`, `mzt diagnose` and `mzt doctor` name the held model. Doctor
+  and `mzt compile` count the instrument as runnable unless the held model
+  is its default, or its default is unknown (a config that names no model
+  would be held). In
   `daemon.rate_limits`, a limit on one model is keyed `instrument:model`;
   the answer's shape is unchanged. A sheet that a rate limit moves to a
   fallback is now checked against that fallback's concurrency limit and

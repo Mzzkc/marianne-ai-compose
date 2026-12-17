@@ -2275,7 +2275,7 @@ Usage: mzt clear-rate-limits [OPTIONS]
 
 | Option | Short | Default | Description |
 |--------|-------|---------|-------------|
-| `--instrument` | `-i` | | Clear every rate limit on one instrument only: its own and each of its models' |
+| `--instrument` | `-i` | | Clear every rate limit on one instrument only: its own and each of its models'. `instrument:model` clears one model's limit |
 | `--json` | `-j` | false | Output result as JSON |
 
 ```bash
@@ -2294,7 +2294,14 @@ providers, so `mzt status` names the model (`waiting for rate limit: claude-code
 model some-model`, and `Rate limit on claude-code:some-model` under "Active
 limits") and the instrument's other models keep running. A limit that did not
 name a model holds the whole instrument and is shown by the instrument name
-alone. A sheet that names no model is the profile's `default_model`.
+alone. A sheet that names no model is judged by its profile's `default_model`.
+Where the profile has none (the builtin `claude-code` and `codex-cli`), the
+sheet's model is unknown: any limit on the instrument holds it, and a limit it
+reports holds the whole instrument. Name the model in the score to keep such
+sheets apart.
+
+To clear one model's limit and leave the instrument's others, pass the name
+status lists: `mzt clear-rate-limits -i claude-code:some-model`.
 
 **When to use:**
 - A rate limit has expired but sheets are still WAITING

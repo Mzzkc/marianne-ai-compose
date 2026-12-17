@@ -138,6 +138,7 @@ class RateLimitCoordinator:
         now = time.monotonic()
         async with self._lock:
             resume_at = now + wait_seconds
+            model = model or None
             route = route_label(instrument, model)
             self._routes[route] = (instrument, model)
             self._active_limits[route] = max(
@@ -242,7 +243,8 @@ class RateLimitCoordinator:
 
         Args:
             instrument: If provided, clear every limit on this instrument:
-                the instrument-wide one and each model's.
+                the instrument-wide one and each model's. An
+                ``instrument:model`` key clears that one model's limit.
                 If ``None``, clear all active limits.
 
         Returns:
@@ -255,6 +257,14 @@ class RateLimitCoordinator:
                     route for route in self._active_limits
                     if self._routes.get(route, (route, None))[0] == instrument
                 ]
+                # ``instrument:model``, the key ``active_limits`` lists for a
+                # limit on one model: clear that one.
+                if (
+                    not routes
+                    and instrument in self._active_limits
+                    and self._routes.get(instrument, (instrument, None))[1] is not None
+                ):
+                    routes = [instrument]
                 for route in routes:
                     del self._active_limits[route]
                     self._routes.pop(route, None)

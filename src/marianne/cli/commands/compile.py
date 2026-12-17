@@ -54,17 +54,27 @@ def _doctor_available_instruments() -> set[str]:
     """
     from marianne.cli.commands.doctor import (
         _active_rate_limited_instruments,
+        _held_models,
         _profile_execution_ready,
     )
     from marianne.instruments.availability import probe_profile
     from marianne.instruments.loader import load_all_profiles
 
-    rate_limited = set(_active_rate_limited_instruments())
+    active_limits = _active_rate_limited_instruments()
     available: set[str] = set()
     for profile in load_all_profiles().values():
         if not _profile_execution_ready(profile):
             continue
-        if profile.name in rate_limited:
+        if profile.name in active_limits:
+            continue
+        # A compiled config names instruments, not models, so its sheets run
+        # the profile's default. A limit on one model (GH #640) rules the
+        # instrument out when that model is the default, or when the default
+        # is unknown: the conductor would hold such a sheet either way.
+        held_models = _held_models(profile.name, active_limits)
+        if held_models and (
+            not profile.default_model or profile.default_model in held_models
+        ):
             continue
         if probe_profile(profile).state in ("ready", "unchecked"):
             available.add(profile.name)
