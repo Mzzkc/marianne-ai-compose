@@ -40,6 +40,7 @@ from marianne.daemon.baton.state import (
     _DISPATCHABLE_BATON_STATUSES,
     BatonSheetStatus,
     SheetExecutionState,
+    route_label,
 )
 
 _logger = get_logger("daemon.baton.dispatch")
@@ -64,7 +65,12 @@ class DispatchConfig:
         model_concurrency: Per-(instrument, model) concurrency limits.
             Keys are ``"instrument:model"`` strings. Takes priority over
             instrument_concurrency when the sheet has a known model.
-        rate_limited_instruments: Set of instrument names currently rate-limited.
+        rate_limited_instruments: Instrument names held as a whole by a rate
+            limit whose model is unknown.
+        rate_limited_models: Instrument name → the models on it held by a rate
+            limit that named them (GH #640). The instrument's other models run.
+        default_models: Instrument name → its profile's default model, which is
+            the model of a sheet that names none.
         open_circuit_breakers: Set of instrument names with open circuit breakers.
         stagger_delay_ms: Minimum spacing (ms) between dispatches of sheets
             sharing an instrument (#340). 0 = no stagger (all same-instrument
@@ -86,6 +92,8 @@ class DispatchConfig:
     instrument_concurrency: dict[str, int] = field(default_factory=dict)
     model_concurrency: dict[str, int] = field(default_factory=dict)
     rate_limited_instruments: set[str] = field(default_factory=set)
+    rate_limited_models: dict[str, frozenset[str]] = field(default_factory=dict)
+    default_models: dict[str, str] = field(default_factory=dict)
     open_circuit_breakers: set[str] = field(default_factory=set)
     stagger_delay_ms: int = 0
     job_max_concurrent: dict[str, int] = field(default_factory=dict)
@@ -95,6 +103,32 @@ class DispatchConfig:
         tuple[str, int], tuple[str, str | None]
     ] | None = None
     time_fn: Callable[[], float] = time.monotonic
+
+    def route_model(self, instrument: str, model: str | None) -> str | None:
+        """The model a route runs: the one named, else the profile's default, else unknown."""
+        return model or self.default_models.get(instrument)
+
+    def route_limited(self, instrument: str, model: str | None) -> bool:
+        """Whether a rate limit holds this route (GH #640).
+
+        An instrument-wide hold holds every route on the instrument. A model
+        hold holds its own model; a route whose model is unknown cannot be told
+        apart from the held one, so any model hold on the instrument holds it.
+        """
+        if instrument in self.rate_limited_instruments:
+            return True
+        held = self.rate_limited_models.get(instrument)
+        if not held:
+            return False
+        resolved = self.route_model(instrument, model)
+        return resolved is None or resolved in held
+
+    def limited_routes(self) -> list[str]:
+        """Every held route as people read it: ``instrument`` or ``instrument:model``."""
+        routes = sorted(self.rate_limited_instruments)
+        for instrument, models in sorted(self.rate_limited_models.items()):
+            routes.extend(route_label(instrument, model) for model in sorted(models))
+        return routes
 
 
 @dataclass
@@ -152,7 +186,7 @@ def _load_ratio(
 
 def _route_key(instrument: str, model: str | None) -> str:
     """The concurrency key of a route: ``instrument:model``, or the bare instrument."""
-    return f"{instrument}:{model}" if model else instrument
+    return route_label(instrument, model)
 
 
 def _entry_model(entry_config: dict[str, Any]) -> str | None:
@@ -226,9 +260,19 @@ def _reorder_chain(
     )
 
 
+def _held_route(config: DispatchConfig, instrument: str, model: str | None) -> dict[str, object]:
+    """What a rate-limit skip records: the instrument, and the model when it is known."""
+    held: dict[str, object] = {"instrument": instrument}
+    resolved = config.route_model(instrument, model)
+    if resolved is not None:
+        held["model"] = resolved
+    return held
+
+
 def _route_available(
     baton: BatonCore,
     instrument: str,
+    model: str | None,
     config: DispatchConfig,
 ) -> bool:
     """Whether a fallback route may be chosen at all: loaded, usable, healthy.
@@ -243,7 +287,7 @@ def _route_available(
     elif instrument not in baton._instruments:
         return False
     return (
-        instrument not in config.rate_limited_instruments
+        not config.route_limited(instrument, model)
         and instrument not in config.open_circuit_breakers
     )
 
@@ -360,7 +404,7 @@ def _capacity_fallback(
     for index, (instrument, entry_config) in enumerate(chain):
         if index == running_index:
             continue
-        if not _route_available(baton, instrument, config):
+        if not _route_available(baton, instrument, _entry_model(entry_config), config):
             continue
         if _route_full(instrument, _entry_model(entry_config), config, model_running):
             continue
@@ -395,7 +439,7 @@ def _balance_chain(
     usable = [
         (i, inst, cfg) for i, (inst, cfg) in enumerate(chain)
         if i == running_index or (
-            _route_available(baton, inst, config)
+            _route_available(baton, inst, _entry_model(cfg), config)
             and not demand.reserved_against(sheet, inst, _entry_model(cfg))
         )
     ]
@@ -483,7 +527,7 @@ async def dispatch_ready(
                     "ready_count": len(ready),
                     "global_running": global_running,
                     "max_concurrent": config.max_concurrent_sheets,
-                    "rate_limited": list(config.rate_limited_instruments),
+                    "rate_limited": config.limited_routes(),
                 },
             )
         for sheet in ready:
@@ -604,17 +648,23 @@ async def dispatch_ready(
             # on its primary (reset_for_flow rewinds the chain) and would
             # otherwise wait out the whole limit while its fallbacks sit idle
             # (GH #521: a day-long quota timer, three idle seats).
-            if instrument in config.rate_limited_instruments:
+            #
+            # The hold is on the route, instrument plus model (GH #640): another
+            # model on the same instrument is a different route, and a chain may
+            # name it as its next entry.
+            capacity_checked_route = model_key
+            if config.route_limited(instrument, sheet.model):
                 advanced_to = baton._advance_rate_limited_sheet(sheet, job_id, config)
                 if advanced_to is not None:
                     instrument = advanced_to
                 else:
+                    instrument = sheet.instrument_name or ""
                     _logger.info(
                         "dispatch.skip.rate_limited",
                         extra={
                             "job_id": job_id,
                             "sheet_num": sheet.sheet_num,
-                            "instrument": instrument,
+                            **_held_route(config, instrument, sheet.model),
                         },
                     )
                     _record_dispatch_block(
@@ -622,8 +672,10 @@ async def dispatch_ready(
                         job_id=job_id,
                         sheet=sheet,
                         reason="rate_limited",
-                        skip_key=f"rate_limited:{instrument}",
-                        details={"instrument": instrument},
+                        skip_key="rate_limited:" + route_label(
+                            instrument, config.route_model(instrument, sheet.model)
+                        ),
+                        details=_held_route(config, instrument, sheet.model),
                     )
                     continue
 
@@ -633,22 +685,23 @@ async def dispatch_ready(
             # unavailable (e.g., claude-code→gemini-cli→ollama when
             # both claude-code and gemini-cli are OPEN).
             _skipped = False
-            capacity_checked_instrument = instrument
             while (
                 instrument in config.open_circuit_breakers
                 or instrument not in baton._instruments
             ):
                 if baton._check_and_fallback_unavailable(sheet, job_id):
                     instrument = sheet.instrument_name or ""
-                    # Check if the new instrument is rate-limited
-                    if instrument in config.rate_limited_instruments:
+                    # Check if the new route is rate-limited
+                    if config.route_limited(instrument, sheet.model):
                         _record_dispatch_block(
                             result,
                             job_id=job_id,
                             sheet=sheet,
                             reason="rate_limited",
-                            skip_key=f"rate_limited:{instrument}",
-                            details={"instrument": instrument},
+                            skip_key="rate_limited:" + route_label(
+                                instrument, config.route_model(instrument, sheet.model)
+                            ),
+                            details=_held_route(config, instrument, sheet.model),
                         )
                         _skipped = True
                         break
@@ -674,7 +727,10 @@ async def dispatch_ready(
                     break
             if _skipped:
                 continue
-            if instrument != capacity_checked_instrument:
+            # The sheet may have moved, past a rate limit or an open breaker.
+            # Its new route's capacity was never checked, and the slot it takes
+            # must be counted against the route it runs on.
+            if _route_key(instrument, sheet.model) != capacity_checked_route:
                 model_key = f"{instrument}:{sheet.model}" if sheet.model else instrument
                 model_limit = config.model_concurrency.get(model_key)
                 if model_limit is None:

@@ -213,6 +213,11 @@ SheetExecutionState = SheetState
 # =============================================================================
 
 
+def route_label(instrument: str, model: str | None) -> str:
+    """How a route is named to people and in keys: ``instrument:model``, or the instrument."""
+    return f"{instrument}:{model}" if model else instrument
+
+
 @dataclass
 class InstrumentState:
     """Per-instrument state tracking for rate limits, circuit breakers, and concurrency.
@@ -240,10 +245,19 @@ class InstrumentState:
     burst. Default 0.0 means "never dispatched" (gate passes immediately)."""
 
     rate_limited: bool = False
-    """Whether this instrument is currently rate-limited."""
+    """Whether every model on this instrument is held by a rate limit.
+
+    Set by a limit whose model is unknown. A limit that names its model is
+    recorded in ``model_holds`` and holds that model alone (GH #640)."""
 
     rate_limit_expires_at: float | None = None
-    """Monotonic time when the rate limit is expected to clear."""
+    """Monotonic time when the instrument-wide rate limit is expected to clear."""
+
+    model_holds: dict[str, float] = field(default_factory=dict)
+    """Rate limits that named their model: model name → monotonic expiry.
+
+    One harness profile can front several providers, so a limit on one model
+    says nothing about the others (GH #640)."""
 
     circuit_breaker: CircuitBreakerState = CircuitBreakerState.CLOSED
     """Current circuit breaker state."""
@@ -257,12 +271,42 @@ class InstrumentState:
     circuit_breaker_recovery_at: float | None = None
     """Monotonic time for circuit breaker recovery check."""
 
+    def route_limited(self, model: str | None) -> bool:
+        """Whether a route on this instrument is held by a rate limit.
+
+        ``model`` is the route's resolved model (the sheet's own, else its
+        profile's default). An instrument-wide hold holds every route. A model
+        hold holds its own model; a route whose model is unknown cannot be
+        told apart from the held one, so any model hold holds it.
+        """
+        if self.rate_limited:
+            return True
+        if not self.model_holds:
+            return False
+        return model is None or model in self.model_holds
+
+    def route_hold_expires_at(self, model: str | None) -> float | None:
+        """Monotonic time the route's hold ends, or None when no hold states one.
+
+        The later of the instrument-wide hold and the holds that apply to the
+        route: its own model's, or every model's when its model is unknown.
+        """
+        expiries: list[float] = []
+        if self.rate_limited and self.rate_limit_expires_at is not None:
+            expiries.append(self.rate_limit_expires_at)
+        if model is None:
+            expiries.extend(self.model_holds.values())
+        elif model in self.model_holds:
+            expiries.append(self.model_holds[model])
+        return max(expiries) if expiries else None
+
     @property
     def is_available(self) -> bool:
         """Whether this instrument can accept new sheets.
 
-        Available when not rate-limited and circuit breaker is not open.
-        Half-open allows one probe request through.
+        Available when not rate-limited as a whole and circuit breaker is not
+        open. Half-open allows one probe request through. A hold on one model
+        does not make the instrument unavailable (GH #640).
         """
         if self.rate_limited:
             return False
@@ -304,6 +348,7 @@ class InstrumentState:
             "max_concurrent": self.max_concurrent,
             "rate_limited": self.rate_limited,
             "rate_limit_expires_at": self.rate_limit_expires_at,
+            "model_holds": dict(self.model_holds),
             "circuit_breaker": self.circuit_breaker.value,
             "consecutive_failures": self.consecutive_failures,
             "circuit_breaker_threshold": self.circuit_breaker_threshold,
@@ -319,6 +364,10 @@ class InstrumentState:
         )
         state.rate_limited = data.get("rate_limited", False)
         state.rate_limit_expires_at = data.get("rate_limit_expires_at")
+        state.model_holds = {
+            str(model): float(expiry)
+            for model, expiry in (data.get("model_holds") or {}).items()
+        }
         state.circuit_breaker = CircuitBreakerState(
             data.get("circuit_breaker", "closed")
         )

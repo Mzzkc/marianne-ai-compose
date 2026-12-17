@@ -160,7 +160,10 @@ def format_dispatch_wait(sheet: SheetState) -> str | None:
         return "waiting for global capacity"
     if reason == "rate_limited":
         instrument = details.get("instrument") or sheet.instrument_name or "instrument"
-        return f"waiting for rate limit: {instrument}"
+        # A limit on one model holds that model alone (GH #640): name it.
+        model = details.get("model")
+        held = f"{instrument} model {model}" if model else instrument
+        return f"waiting for rate limit: {held}"
     if reason == "circuit_breaker":
         instrument = details.get("instrument") or sheet.instrument_name or "instrument"
         return f"waiting for circuit breaker: {instrument}"

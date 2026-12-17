@@ -200,7 +200,10 @@ class BatonCore:
         # timer, the old timer is cancelled before scheduling the new one.
         # Without this, stale timers fire prematurely and cause wasted
         # dispatch→rate_limit→WAITING cycles.
-        self._rate_limit_timers: dict[str, Any] = {}
+        # Keyed by held route, ``(instrument, model)``; model is None for an
+        # instrument-wide hold (GH #640), so a second model's limit never
+        # replaces the first model's timer.
+        self._rate_limit_timers: dict[tuple[str, str | None], Any] = {}
 
         # Active circuit breaker recovery timer handles per instrument.
         # When a circuit breaker trips OPEN, a recovery timer is scheduled.
@@ -226,6 +229,11 @@ class BatonCore:
         # Keys: "instrument:model", values: max_concurrent.
         # Populated by set_model_concurrency() from instrument profiles.
         self._model_concurrency: dict[str, int] = {}
+
+        # Each instrument profile's default model: the model of a sheet that
+        # names none. A rate limit holds a model, so the baton must know which
+        # model such a sheet runs (GH #640). Populated by sync_default_models().
+        self._default_models: dict[str, str] = {}
 
         # #201: shared self-healing remedy registry, created lazily on the first
         # healing attempt (cheap, but only needed when self_healing is enabled).
@@ -411,6 +419,39 @@ class BatonCore:
         self._model_concurrency = dict(caps)
         return {"added": added, "changed": changed, "removed": removed}
 
+    def sync_default_models(self, defaults: dict[str, str]) -> None:
+        """Replace the instrument → default model map (boot and profile reload).
+
+        A sheet that names no model runs its profile's default. Without this
+        map such a sheet's model is unknown and any hold on its instrument
+        holds it (GH #640).
+        """
+        self._default_models = {name: model for name, model in defaults.items() if model}
+
+    def route_model(self, instrument: str, model: str | None) -> str | None:
+        """The model a route runs: the one named, else the profile default, else unknown."""
+        # getattr guards against __new__-constructed instances in tests.
+        defaults: dict[str, str] = getattr(self, "_default_models", {})
+        return model or defaults.get(instrument)
+
+    def _models_differ(self, instrument: str, one: str | None, other: str | None) -> bool:
+        """Whether two routes on one instrument are known to run different models."""
+        first = self.route_model(instrument, one)
+        second = self.route_model(instrument, other)
+        return first is not None and second is not None and first != second
+
+    def route_limited(self, instrument: str, model: str | None) -> bool:
+        """Whether a rate limit holds this route right now (GH #640)."""
+        inst = self._instruments.get(instrument)
+        return inst is not None and inst.route_limited(self.route_model(instrument, model))
+
+    def route_hold_expires_at(self, instrument: str, model: str | None) -> float | None:
+        """Monotonic time the route's rate-limit hold ends; None when nothing holds it."""
+        inst = self._instruments.get(instrument)
+        if inst is None:
+            return None
+        return inst.route_hold_expires_at(self.route_model(instrument, model))
+
     def model_concurrency_snapshot(self) -> dict[str, int]:
         """Copy of the live per-model cap map (for status exposure, #408)."""
         return dict(self._model_concurrency)
@@ -504,12 +545,15 @@ class BatonCore:
         from marianne.daemon.baton.dispatch import DispatchConfig  # noqa: N814
 
         rate_limited: set[str] = set()
+        limited_models: dict[str, frozenset[str]] = {}
         open_breakers: set[str] = set()
         concurrency: dict[str, int] = {}
 
         for name, inst in self._instruments.items():
             if inst.rate_limited:
                 rate_limited.add(name)
+            if inst.model_holds:
+                limited_models[name] = frozenset(inst.model_holds)
             if inst.circuit_breaker == CircuitBreakerState.OPEN:
                 open_breakers.add(name)
             concurrency[name] = inst.max_concurrent
@@ -524,6 +568,8 @@ class BatonCore:
             instrument_concurrency=concurrency,
             model_concurrency=dict(self._model_concurrency),
             rate_limited_instruments=rate_limited,
+            rate_limited_models=limited_models,
+            default_models=dict(self._default_models),
             open_circuit_breakers=open_breakers,
             stagger_delay_ms=stagger_delay_ms,
             active_executions=active_executions,
@@ -568,9 +614,10 @@ class BatonCore:
         return "internal"
 
     def get_rate_limited_instruments(self) -> set[str]:
-        """Get the set of currently rate-limited instrument names.
+        """Get the names of instruments held as a whole by a rate limit.
 
-        Used by dispatch logic to skip rate-limited instruments.
+        An instrument with a hold on one of its models is not in this set: its
+        other models still run. ``route_limited`` answers for a route.
         """
         return {name for name, inst in self._instruments.items() if inst.rate_limited}
 
@@ -581,7 +628,8 @@ class BatonCore:
         """Clear rate limit state on one or all instruments.
 
         Resets ``rate_limited`` to ``False`` and ``rate_limit_expires_at``
-        to ``None``.  Also moves any WAITING sheets on the cleared
+        to ``None``, and drops every hold on one of the instrument's models
+        (GH #640).  Also moves any WAITING sheets on the cleared
         instrument(s) back to PENDING so they can be re-dispatched.
 
         Args:
@@ -603,9 +651,10 @@ class BatonCore:
             # None → clear all instruments
             targets = list(self._instruments.values())
         for inst in targets:
-            if inst.rate_limited:
+            if inst.rate_limited or inst.model_holds:
                 inst.rate_limited = False
                 inst.rate_limit_expires_at = None
+                inst.model_holds.clear()
                 cleared += 1
                 # Move WAITING sheets on this instrument back to PENDING
                 for job in self._jobs.values():
@@ -1010,25 +1059,27 @@ class BatonCore:
         waitable (the caller then continues its ordinary exhaustion path).
         """
         now = time.monotonic()
-        entries: list[str] = []
+        # Each entry is a route: the hold on one model of an instrument says
+        # nothing about the instrument's other models (GH #640).
+        entries: list[tuple[str, str | None]] = []
         if sheet.primary_identity is not None and sheet.primary_identity.name:
-            entries.append(sheet.primary_identity.name)
-        for name in sheet.fallback_chain:
-            entries.append(name)
+            entries.append((sheet.primary_identity.name, sheet.primary_identity.model))
+        for idx, name in enumerate(sheet.fallback_chain):
+            entry_model = (
+                sheet.fallback_configs[idx].get("model")
+                if idx < len(sheet.fallback_configs)
+                else None
+            )
+            entries.append((name, str(entry_model) if entry_model is not None else None))
         best_pos: int | None = None
         best_name = ""
         best_expiry = 0.0
-        for pos, name in enumerate(entries):
-            inst = self._instruments.get(name)
-            if (
-                inst is None
-                or not inst.rate_limited
-                or inst.rate_limit_expires_at is None
-                or inst.rate_limit_expires_at <= now
-            ):
+        for pos, (name, entry_model) in enumerate(entries):
+            expiry = self.route_hold_expires_at(name, entry_model)
+            if expiry is None or expiry <= now:
                 continue
-            if best_pos is None or inst.rate_limit_expires_at < best_expiry:
-                best_pos, best_name, best_expiry = pos, name, inst.rate_limit_expires_at
+            if best_pos is None or expiry < best_expiry:
+                best_pos, best_name, best_expiry = pos, name, expiry
         if best_pos is None:
             return False
 
@@ -1325,14 +1376,17 @@ class BatonCore:
     ) -> str | None:
         """Advance a ready sheet past rate-limited chain entries at dispatch (GH #521).
 
-        Walks the fallback chain while the current entry is in the dispatch
-        config's ``rate_limited_instruments``. Returns the first entry that is
-        not limited, or None when the chain is exhausted or there is nothing to
-        advance to (the sheet then waits for ``RateLimitExpired`` as before).
+        Walks the fallback chain while the dispatch config holds the current
+        entry's route (instrument plus model, GH #640). Returns the first entry
+        that is not limited, or None when the chain is exhausted or there is
+        nothing to advance to (the sheet then waits for ``RateLimitExpired`` as
+        before).
         """
-        limited: set[str] = set(getattr(config, "rate_limited_instruments", set()))
         advanced: str | None = None
-        while (sheet.instrument_name or "") in limited and sheet.has_fallback_available:
+        while (
+            config.route_limited(sheet.instrument_name or "", sheet.model)
+            and sheet.has_fallback_available
+        ):
             from_instrument = sheet.instrument_name or ""
             to_instrument = sheet.advance_fallback("rate_limit")
             if to_instrument is None:
@@ -1360,7 +1414,7 @@ class BatonCore:
                 },
             )
             advanced = to_instrument
-        if advanced is not None and advanced in limited:
+        if advanced is not None and config.route_limited(advanced, sheet.model):
             return None
         return advanced
 
@@ -2118,9 +2172,15 @@ class BatonCore:
             # instrument that is not rate-limited (orchestra-memory-rev4,
             # 2026-11-08: three sheets sat WAITING for hours). The sheet is
             # dispatchable on its advanced instrument — make it PENDING.
-            advanced_past = (
-                sheet.instrument_name is not None
-                and sheet.instrument_name != event.instrument_name
+            #
+            # The route is instrument plus model (GH #640): a sheet moved to
+            # the same instrument's other model has advanced past the limited
+            # route just the same.
+            advanced_past = sheet.instrument_name is not None and (
+                sheet.instrument_name != event.instrument_name
+                or self._models_differ(
+                    event.instrument_name, event.model_used, sheet.model
+                )
             )
             if advanced_past:
                 sheet.status = BatonSheetStatus.PENDING
@@ -2508,9 +2568,12 @@ class BatonCore:
         sheets) and the per-instrument state (rate_limited=True). This ensures
         the dispatch logic knows to skip this instrument for all jobs.
 
-        When ``event.model`` is set, only sheets using that model are
-        affected (per-model rate limit). When ``model`` is None, all sheets
-        on the instrument are held (backward-compatible legacy behaviour).
+        The hold is on the route that was limited (GH #640). When
+        ``event.model`` is set, that model on the instrument is held: its
+        ready sheets are skipped, its in-flight sheets wait, and the
+        instrument's other models run. When ``model`` is None the provider
+        behind the limit is unknown, so every model on the instrument is held.
+        A sheet that names no model is judged by its profile's default model.
 
         Sheets with fallback instruments advance to their fallback instead
         of waiting.
@@ -2518,28 +2581,35 @@ class BatonCore:
         # Update instrument-level state
         inst = self._instruments.get(event.instrument)
         if inst is not None:
-            inst.rate_limited = True
-            inst.rate_limit_expires_at = time.monotonic() + event.wait_seconds
+            expires_at = time.monotonic() + event.wait_seconds
+            if event.model is None:
+                inst.rate_limited = True
+                inst.rate_limit_expires_at = expires_at
+            else:
+                inst.model_holds[event.model] = expires_at
 
         # Schedule a timer to auto-clear the rate limit when it expires.
         # Without this, WAITING sheets stay blocked forever unless manually
         # cleared via `mzt clear-rate-limits`. (F-112)
         if self._timer is not None:
-            # Cancel any existing timer for this instrument — a new rate
-            # limit hit supersedes the previous wait period.
+            # Cancel any existing timer for this route — a new rate limit
+            # hit supersedes the previous wait period. Another model's timer
+            # on the same instrument is left alone.
             # getattr guards against __new__-constructed instances in tests.
             timers = getattr(self, "_rate_limit_timers", {})
-            old_handle = timers.pop(event.instrument, None)
+            timer_key = (event.instrument, event.model)
+            old_handle = timers.pop(timer_key, None)
             if old_handle is not None:
                 self._timer.cancel(old_handle)
 
-            expiry_event = RateLimitExpired(instrument=event.instrument)
+            expiry_event = RateLimitExpired(instrument=event.instrument, model=event.model)
             handle = self._timer.schedule(event.wait_seconds, expiry_event)
-            timers[event.instrument] = handle
+            timers[timer_key] = handle
             _logger.info(
                 "baton.rate_limit.timer_scheduled",
                 extra={
                     "instrument": event.instrument,
+                    "model": event.model,
                     "wait_seconds": event.wait_seconds,
                 },
             )
@@ -2554,13 +2624,12 @@ class BatonCore:
                     BatonSheetStatus.IN_PROGRESS,
                     BatonSheetStatus.WAITING,
                 ):
-                    # Per-model filtering: skip sheets using a different model
-                    if (
-                        event.model is not None
-                        and sheet.model is not None
-                        and sheet.model != event.model
-                    ):
-                        continue
+                    # Per-model filtering: skip sheets using a different model.
+                    # A sheet that names none runs its profile's default.
+                    if event.model is not None:
+                        sheet_model = self.route_model(event.instrument, sheet.model)
+                        if sheet_model is not None and sheet_model != event.model:
+                            continue
                     # If the sheet has fallback instruments, advance to fallback
                     if sheet.has_fallback_available:
                         fallback_name = sheet.advance_fallback(
@@ -2586,38 +2655,52 @@ class BatonCore:
     def _handle_rate_limit_expired(self, event: RateLimitExpired) -> None:
         """Rate limit cleared — unmark instrument and move waiting sheets back to pending.
 
-        Clears the instrument-level rate limit flag so the dispatch logic
-        will resume dispatching sheets to this instrument.
+        Ends one hold: the instrument-wide one when ``event.model`` is None,
+        else that model's (GH #640). Waiting sheets on the instrument return to
+        pending unless another hold still covers their route.
         """
-        # Clear instrument-level rate limit
+        # Clear the hold this timer was for
         inst = self._instruments.get(event.instrument)
         if inst is not None:
-            inst.rate_limited = False
-            inst.rate_limit_expires_at = None
+            if event.model is None:
+                inst.rate_limited = False
+                inst.rate_limit_expires_at = None
+            else:
+                inst.model_holds.pop(event.model, None)
 
         # Clean up timer handle — timer already fired.
         # getattr guards against __new__-constructed instances in tests
         # that bypass __init__ and don't set _rate_limit_timers.
         timers = getattr(self, "_rate_limit_timers", None)
         if timers is not None:
-            timers.pop(event.instrument, None)
+            timers.pop((event.instrument, event.model), None)
 
-        # Move waiting sheets back to pending
+        # Move waiting sheets back to pending, except those another hold on
+        # the instrument still covers: the instrument-wide one, or the hold on
+        # the sheet's own model.
+        still_wide = inst is not None and inst.rate_limited
+        still_held = frozenset(inst.model_holds) if inst is not None else frozenset()
         for job in self._jobs.values():
             for sheet in job.sheets.values():
                 if (
                     sheet.status == BatonSheetStatus.WAITING
                     and sheet.instrument_name == event.instrument
                 ):
+                    if still_wide:
+                        continue
+                    if still_held:
+                        sheet_model = self.route_model(event.instrument, sheet.model)
+                        if sheet_model is None or sheet_model in still_held:
+                            continue
                     sheet.status = BatonSheetStatus.PENDING
         self._state_dirty = True
 
     def _release_stranded_waiting_sheets(self) -> int:
         """Return WAITING sheets whose current instrument is not rate-limited to PENDING.
 
-        WAITING means "my instrument is rate-limited; a RateLimitExpired will
-        wake me". A sheet WAITING on an instrument that is not rate-limited
-        has no such timer and would wait forever. Swept only by an operator's
+        WAITING means "my route is rate-limited; a RateLimitExpired will
+        wake me". A sheet WAITING on a route that no hold covers has no such
+        timer and would wait forever. Swept only by an operator's
         clear-all (``mzt clear-rate-limits`` with no instrument): a single
         instrument's expiry or clear touches only that instrument's sheets,
         which five suites pin as the contract.
@@ -2627,8 +2710,7 @@ class BatonCore:
             for sheet in job.sheets.values():
                 if sheet.status != BatonSheetStatus.WAITING:
                     continue
-                inst = self._instruments.get(sheet.instrument_name or "")
-                if inst is not None and inst.rate_limited:
+                if self.route_limited(sheet.instrument_name or "", sheet.model):
                     continue
                 sheet.status = BatonSheetStatus.PENDING
                 released += 1

@@ -102,9 +102,11 @@ always resumed from their checkpoint, regardless of file changes.
 
 The conductor rejects new score submissions only when the system is under
 **resource pressure** (high memory usage or too many child processes). Rate
-limits do not cause job rejection — they are per-instrument concerns handled
-at the sheet dispatch level by the baton. A rate limit on one instrument
-does not block scores targeting different instruments.
+limits do not cause job rejection — they are handled at the sheet dispatch
+level by the baton. A rate limit holds the route that reported it: the model
+on that instrument, or the whole instrument when the limit did not name a
+model. It does not block scores targeting different instruments, or another
+model on the same instrument.
 
 If the system is under resource pressure, `mzt run` exits with an error:
 
@@ -2273,7 +2275,7 @@ Usage: mzt clear-rate-limits [OPTIONS]
 
 | Option | Short | Default | Description |
 |--------|-------|---------|-------------|
-| `--instrument` | `-i` | | Clear rate limit for a specific instrument only |
+| `--instrument` | `-i` | | Clear every rate limit on one instrument only: its own and each of its models' |
 | `--json` | `-j` | false | Output result as JSON |
 
 ```bash
@@ -2286,6 +2288,13 @@ mzt clear-rate-limits -i claude-cli
 # JSON output for scripting
 mzt clear-rate-limits --json
 ```
+
+A rate limit holds the model that reported it. One instrument can serve several
+providers, so `mzt status` names the model (`waiting for rate limit: claude-code
+model some-model`, and `Rate limit on claude-code:some-model` under "Active
+limits") and the instrument's other models keep running. A limit that did not
+name a model holds the whole instrument and is shown by the instrument name
+alone. A sheet that names no model is the profile's `default_model`.
 
 **When to use:**
 - A rate limit has expired but sheets are still WAITING

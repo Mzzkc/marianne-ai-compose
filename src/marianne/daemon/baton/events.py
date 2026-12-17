@@ -221,8 +221,10 @@ class SheetDispatched:
 class RateLimitHit:
     """An instrument hit a rate limit. NOT a failure — a tempo change.
 
-    The baton marks the instrument as rate-limited and schedules a timer
-    for recovery. Sheets targeting this instrument move to waiting state.
+    The baton holds the limited route and schedules a timer for recovery.
+    With ``model`` set, the route is that model on the instrument and its
+    other models are unaffected; with ``model`` None the provider behind the
+    limit is unknown and every model on the instrument is held (GH #640).
     Other instruments are completely unaffected.
     """
 
@@ -240,9 +242,13 @@ class RateLimitExpired:
 
     If the instrument is still unavailable, the baton schedules another
     timer. If available, sheets waiting on this instrument become ready.
+
+    ``model`` names the one model whose hold ended; None ends the
+    instrument-wide hold (GH #640).
     """
 
     instrument: str
+    model: str | None = None
     timestamp: float = field(default_factory=time.time)
 
 
@@ -887,6 +893,7 @@ def to_observer_event(event: BatonEvent) -> ObserverEvent:
                 "event": "baton.rate_limit.active",
                 "data": {
                     "instrument": event.instrument,
+                    "model": event.model,
                     "estimated_seconds": event.wait_seconds,
                 },
                 "timestamp": event.timestamp,
@@ -897,7 +904,7 @@ def to_observer_event(event: BatonEvent) -> ObserverEvent:
                 "job_id": "",
                 "sheet_num": 0,
                 "event": "baton.rate_limit.cleared",
-                "data": {"instrument": event.instrument},
+                "data": {"instrument": event.instrument, "model": event.model},
                 "timestamp": event.timestamp,
             }
 

@@ -353,6 +353,35 @@ async def test_reload_configuration_applies_caps_sheets_and_gate(
     assert manager._instrument_registry.get("alpha") is None
 
 
+async def test_reload_applies_a_changed_default_model_640(tmp_path: Path) -> None:
+    """A rate limit holds a model; a sheet that names none runs the profile default.
+
+    The reload must carry an edited ``default_model`` to the baton, or such a
+    sheet keeps being judged by the model the profile used to default to.
+    """
+    org = _profile_dir(tmp_path)
+    config = _load_config(_config_file(tmp_path))
+    manager = _manager(tmp_path, config=config, org_dir=org)
+    adapter = manager._baton_adapter
+    assert adapter is not None
+    assert adapter.baton.route_model("alpha", None) is None, "nothing synced before a reload"
+
+    assert (await manager.reload_configuration("test")).success is True
+    assert adapter.baton.route_model("alpha", None) == "m1"
+
+    (org / "alpha.yaml").write_text(
+        _profile_yaml(max_concurrent=2)
+        .replace("default_model: m1", "default_model: m2")
+        .replace("  - name: m1", "  - name: m2")
+    )
+    assert (await manager.reload_configuration("test")).success is True
+    assert adapter.baton.route_model("alpha", None) == "m2"
+
+    (org / "alpha.yaml").unlink()
+    assert (await manager.reload_configuration("test")).success is True
+    assert adapter.baton.route_model("alpha", None) is None
+
+
 async def test_class_reload_changes_new_jobs_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

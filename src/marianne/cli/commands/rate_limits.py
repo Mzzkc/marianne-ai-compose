@@ -23,7 +23,8 @@ def clear_rate_limits(
         None,
         "--instrument",
         "-i",
-        help="Clear rate limit for a specific instrument only (e.g. claude-cli)",
+        help="Clear every rate limit on one instrument only (e.g. claude-cli): "
+        "the instrument's own and each of its models'",
     ),
     json_output: bool = typer.Option(
         False,
@@ -39,7 +40,9 @@ def clear_rate_limits(
     limit so dispatch resumes immediately.
 
     Clears both the rate limit coordinator (used by the scheduler) and
-    the baton's per-instrument state (used by the dispatch loop).
+    the baton's per-instrument state (used by the dispatch loop). A limit
+    holds the model that reported it, or the whole instrument when the
+    model is unknown; naming an instrument clears every hold on it.
 
     Examples:
         mzt clear-rate-limits                    # Clear all

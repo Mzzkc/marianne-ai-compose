@@ -260,6 +260,23 @@ async def _fetch_active_rate_limited_instruments() -> dict[str, float | None]:
     return active
 
 
+def _held_models(
+    instrument: str, active: dict[str, float | None]
+) -> dict[str, float | None]:
+    """The models on ``instrument`` that an active limit holds, with seconds remaining.
+
+    The conductor files a limit that named its model under ``instrument:model``
+    (GH #640), the key shape per-model concurrency caps use. Such a limit holds
+    that model alone, so it is not a limit on the instrument.
+    """
+    prefix = instrument + ":"
+    return {
+        key[len(prefix):]: seconds
+        for key, seconds in active.items()
+        if key.startswith(prefix) and len(key) > len(prefix)
+    }
+
+
 def _active_rate_limited_instruments() -> dict[str, float | None]:
     """Synchronous wrapper used by ``mzt doctor`` and preset compilation."""
     import asyncio
@@ -990,11 +1007,18 @@ def doctor(
         probe = probe_profile(profile)
         is_rate_limited = profile.name in active_rate_limits
         limit_seconds = active_rate_limits.get(profile.name)
+        # A limit on one model: the instrument's other models still run, so
+        # the instrument stays usable and the model is named (GH #640).
+        limited_models = _held_models(profile.name, active_rate_limits)
         execution_status, execution_note = _profile_execution_state(profile)
         execution_ready = execution_status != "unsupported"
 
         if probe.state == "ready":
-            status = "warning" if is_rate_limited or not execution_ready else "ok"
+            status = (
+                "warning"
+                if is_rate_limited or limited_models or not execution_ready
+                else "ok"
+            )
             detail_str = probe.binary_path or profile.display_name
             if profile.kind == "http" and profile.http and profile.http.base_url:
                 detail_str += f" ({profile.http.base_url})"
@@ -1007,6 +1031,13 @@ def doctor(
             if is_rate_limited:
                 detail_str += f" — rate-limited {_format_seconds(limit_seconds)}"
                 warnings.append(f"Instrument {profile.name} is rate-limited")
+            for limited_model, model_seconds in sorted(limited_models.items()):
+                detail_str += (
+                    f" — model {limited_model} rate-limited {_format_seconds(model_seconds)}"
+                )
+                warnings.append(
+                    f"Instrument {profile.name} model {limited_model} is rate-limited"
+                )
             if not is_rate_limited and execution_ready and not profile.raw_prompt:
                 # A raw shell profile (`cli`) always "runs"; it is not an agent
                 # and must not make a fresh install read as ready.
@@ -1034,6 +1065,7 @@ def doctor(
             "execution_ready": execution_ready,
             "rate_limited": is_rate_limited,
             "rate_limit_seconds_remaining": limit_seconds,
+            "rate_limited_models": dict(limited_models),
         })
 
     if live:

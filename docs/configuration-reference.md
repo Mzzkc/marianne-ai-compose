@@ -303,6 +303,11 @@ When a primary instrument is unavailable or rate-limited to exhaustion, Marianne
 automatically try fallback instruments in order. Fallbacks are specified as a list
 of instrument names (profile names or score-local aliases).
 
+A rate limit holds the model that reported it, not the instrument: a chain may
+name the same instrument again with another model (`claude-code` with model A,
+then `claude-code` with model B) and the second entry runs while the first is
+held. A limit that did not name a model holds every model on the instrument.
+
 
 When a ready sheet's primary model is at its concurrency limit, a sheet that
 has not attempted and is still on its primary starts on the first authored
@@ -952,7 +957,7 @@ active CLOSED → OPEN → HALF_OPEN behaviour.
 | `failure_threshold` | `int` | `5` | `1–100` | Consecutive failures before opening circuit |
 | `recovery_timeout_seconds` | `float` | `300.0` | `> 0`, `<= 3600` | Reserved: no runtime reader (V327 warns when set). Seconds in OPEN state before testing recovery (max 1 hour) |
 | `cross_workspace_coordination` | `bool` | `true` | | Reserved. In-process cross-job rate-limit coordination is structural (all jobs share one conductor) and always on; reserved for future cross-process coordination. |
-| `honor_other_jobs_rate_limits` | `bool` | `true` | | Reserved. A rate limit detected by any job already pauses dispatch to that instrument for all jobs (matches this default). Setting `false` has no effect in-process. |
+| `honor_other_jobs_rate_limits` | `bool` | `true` | | Reserved. A rate limit detected by any job already pauses dispatch to that instrument and model for all jobs (matches this default). Setting `false` has no effect in-process. |
 
 Retained syntax for the reserved `circuit_breaker:` section (V327 warns when a score sets it):
 

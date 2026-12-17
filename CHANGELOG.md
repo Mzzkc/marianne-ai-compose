@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A rate limit on one model no longer holds every model on the instrument
+  (GH #640).** One instrument profile can serve several providers. A limit
+  reported by one model used to hold the whole instrument: ready sheets on
+  its other models were skipped, a fallback chain stepped over the same
+  instrument's other model, one timer served the instrument (a second
+  model's shorter wait replaced the first model's), and status and doctor
+  said the instrument was limited. A limit that names its model now holds
+  that model on that instrument. A sheet that names no model is judged by
+  its profile's `default_model`. A limit that names no model, or a sheet
+  whose model cannot be resolved, is held instrument-wide as before.
+  `mzt clear-rate-limits -i NAME` clears every hold on the instrument.
+  `mzt status`, `mzt diagnose` and `mzt doctor` name the held model, and
+  doctor no longer counts the instrument as unusable. In
+  `daemon.rate_limits`, a limit on one model is keyed `instrument:model`;
+  the answer's shape is unchanged. A sheet that a rate limit moves to a
+  fallback is now checked against that fallback's concurrency limit and
+  counted on it; before, several such sheets could start on a route with
+  one slot. Quotas shared by several models or instruments are not
+  modelled: each route still finds a shared limit by its own first refused
+  request.
+
 - **A legacy zone abbreviation in a reset message is read on hosts that
   lack the name (GH #608).** `EST`, `MST`, `HST`, `CET`, `MET`, `EET` and
   `WET` are "backward" names in the tz database, which newer systems ship in

@@ -44,6 +44,7 @@ from dataclasses import dataclass
 
 from marianne.core.constants import RESET_TIME_MAXIMUM_WAIT_SECONDS
 from marianne.core.logging import get_logger
+from marianne.daemon.baton.state import route_label
 
 _logger = get_logger("daemon.rate_coordinator")
 
@@ -62,6 +63,7 @@ class RateLimitEvent:
     suggested_wait_seconds: float
     job_id: str
     sheet_num: int
+    model: str | None = None
 
 
 class RateLimitCoordinator:
@@ -74,7 +76,9 @@ class RateLimitCoordinator:
     this mirror exists so daemon-level consumers — backpressure,
     submit-time warnings, the scheduler — see the same limits.
 
-    Keys are instrument names; entries self-expire via per-entry
+    Keys are held routes: the instrument name for a limit whose model is
+    unknown (it holds the whole instrument), ``instrument:model`` for a limit
+    that named its model (GH #640). Entries self-expire via per-entry
     resume times (``active_limits`` filters, ``prune_stale`` removes).
 
     The async ``is_rate_limited`` method satisfies the
@@ -84,7 +88,10 @@ class RateLimitCoordinator:
 
     def __init__(self) -> None:
         self._events: list[RateLimitEvent] = []
-        self._active_limits: dict[str, float] = {}  # instrument → resume_at (monotonic)
+        self._active_limits: dict[str, float] = {}  # held route → resume_at (monotonic)
+        # held route → (instrument, model). A key absent here is an
+        # instrument-wide hold under its own name.
+        self._routes: dict[str, tuple[str, str | None]] = {}
         self._lock = asyncio.Lock()
 
     # ─── Reporting ─────────────────────────────────────────────────
@@ -95,10 +102,11 @@ class RateLimitCoordinator:
         wait_seconds: float,
         job_id: str,
         sheet_num: int,
+        model: str | None = None,
     ) -> None:
-        """Record a rate limit hit for an instrument.
+        """Record a rate limit hit for a route.
 
-        If a limit is already active for the instrument, the resume time
+        If a limit is already active for the route, the resume time
         is extended to whichever is later (existing or newly reported).
 
         Args:
@@ -108,6 +116,8 @@ class RateLimitCoordinator:
             wait_seconds: Suggested wait duration in seconds.
             job_id: Job that encountered the limit.
             sheet_num: Sheet that triggered the limit.
+            model: The model that was limited, when known. The limit then
+                holds that model alone; None holds the whole instrument.
         """
         # Guard against NaN/inf from misparsed backend responses.
         # math.isfinite returns False for NaN, inf, and -inf.
@@ -128,8 +138,10 @@ class RateLimitCoordinator:
         now = time.monotonic()
         async with self._lock:
             resume_at = now + wait_seconds
-            self._active_limits[instrument] = max(
-                self._active_limits.get(instrument, 0.0),
+            route = route_label(instrument, model)
+            self._routes[route] = (instrument, model)
+            self._active_limits[route] = max(
+                self._active_limits.get(route, 0.0),
                 resume_at,
             )
             self._events.append(RateLimitEvent(
@@ -138,6 +150,7 @@ class RateLimitCoordinator:
                 suggested_wait_seconds=wait_seconds,
                 job_id=job_id,
                 sheet_num=sheet_num,
+                model=model,
             ))
             # Prune events older than 1 hour
             cutoff = now - 3600
@@ -146,6 +159,7 @@ class RateLimitCoordinator:
         _logger.warning(
             "rate_limit.reported",
             instrument=instrument,
+            model=model,
             wait_seconds=wait_seconds,
             job_id=job_id,
             sheet_num=sheet_num,
@@ -158,37 +172,48 @@ class RateLimitCoordinator:
         instrument: str,
         model: str | None = None,
     ) -> tuple[bool, float]:
-        """Check if an instrument is currently rate-limited.
+        """Check if a route is currently rate-limited.
 
         Satisfies the ``RateLimitChecker`` protocol used by
         ``GlobalSheetScheduler.next_sheet()``.
 
-        The ``model`` parameter is accepted for protocol compatibility
-        but currently unused — limits are tracked per instrument.
+        An instrument-wide limit holds every model. A limit on one model
+        holds that model; a caller that names no model cannot be told apart
+        from the held one, so any model's limit on the instrument holds it
+        (GH #640).
 
         Args:
             instrument: Instrument to check.
-            model: Unused; accepted for protocol compatibility.
+            model: The model the caller would run, when known.
 
         Returns:
             ``(is_limited, seconds_remaining)``.  When not limited,
             ``seconds_remaining`` is ``0.0``.
         """
-        del model  # accepted for RateLimitChecker protocol compatibility
+        now = time.monotonic()
         async with self._lock:
-            resume_at = self._active_limits.get(instrument, 0.0)
-        remaining = resume_at - time.monotonic()
+            remaining = 0.0
+            for route, resume_at in self._active_limits.items():
+                held_instrument, held_model = self._routes.get(route, (route, None))
+                if held_instrument != instrument:
+                    continue
+                if held_model is None or model is None or held_model == model:
+                    remaining = max(remaining, resume_at - now)
         if remaining > 0:
             return True, remaining
         return False, 0.0
 
     @property
     def active_limits(self) -> dict[str, float]:
-        """Currently active limits as ``{instrument: seconds_remaining}``."""
+        """Currently active limits as ``{route: seconds_remaining}``.
+
+        A route is the instrument name, or ``instrument:model`` for a limit
+        on one model: the key shape per-model concurrency caps already use.
+        """
         now = time.monotonic()
         return {
-            instrument: round(resume_at - now, 1)
-            for instrument, resume_at in self._active_limits.items()
+            route: round(resume_at - now, 1)
+            for route, resume_at in self._active_limits.items()
             if resume_at > now
         }
 
@@ -216,7 +241,8 @@ class RateLimitCoordinator:
         diagnostics — only the active limit is removed.
 
         Args:
-            instrument: If provided, clear only this instrument's limit.
+            instrument: If provided, clear every limit on this instrument:
+                the instrument-wide one and each model's.
                 If ``None``, clear all active limits.
 
         Returns:
@@ -224,17 +250,25 @@ class RateLimitCoordinator:
         """
         async with self._lock:
             if instrument is not None:
-                if instrument in self._active_limits:
-                    del self._active_limits[instrument]
+                # Every hold on the instrument: its own and each model's.
+                routes = [
+                    route for route in self._active_limits
+                    if self._routes.get(route, (route, None))[0] == instrument
+                ]
+                for route in routes:
+                    del self._active_limits[route]
+                    self._routes.pop(route, None)
+                if routes:
                     _logger.info(
                         "rate_limit.cleared",
                         instrument=instrument,
+                        routes=routes,
                     )
-                    return 1
-                return 0
+                return len(routes)
             else:
                 count = len(self._active_limits)
                 self._active_limits.clear()
+                self._routes.clear()
                 if count > 0:
                     _logger.info(
                         "rate_limit.cleared_all",
@@ -263,6 +297,9 @@ class RateLimitCoordinator:
             # Remove expired limits
             self._active_limits = {
                 k: v for k, v in self._active_limits.items() if v > now
+            }
+            self._routes = {
+                k: v for k, v in self._routes.items() if k in self._active_limits
             }
             return before - len(self._events)
 

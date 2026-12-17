@@ -152,7 +152,8 @@ Registered RPC methods:
 | `daemon.shutdown` | Initiate conductor shutdown |
 | `daemon.health` | Liveness probe |
 | `daemon.ready` | Readiness probe |
-| `daemon.clear_rate_limits` | Clear cached rate limits (all or by instrument) |
+| `daemon.rate_limits` | Active rate limits. `backends` is keyed by the held route: an instrument name, or `instrument:model` for a limit on one model |
+| `daemon.clear_rate_limits` | Clear cached rate limits (all, or every limit on one instrument) |
 
 The schedule methods require available same-UID Unix peer credentials on both
 ends of the connection. Their results include `registry_identity`,

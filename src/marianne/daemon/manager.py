@@ -1025,6 +1025,9 @@ class JobManager:
         self._baton_adapter.sync_model_concurrency(
             self._model_caps_from_profiles(profiles)
         )
+        self._baton_adapter.sync_default_models(
+            self._default_models_from_profiles(profiles)
+        )
 
         # #111: start the ordered checkpoint writer BEFORE the baton loop, so
         # every persist callback (which fires from that loop) has a consumer and
@@ -1228,6 +1231,20 @@ class JobManager:
             for model in profile.models:
                 caps[f"{profile.name}:{model.name}"] = model.max_concurrent
         return caps
+
+    @staticmethod
+    def _default_models_from_profiles(profiles: dict[str, Any]) -> dict[str, str]:
+        """Each profile's default model: the model of a sheet that names none.
+
+        A rate limit holds a model, so the baton must know which model such a
+        sheet runs (GH #640). A profile with no default is left out: its
+        unnamed sheets have an unknown model and any hold holds them.
+        """
+        return {
+            profile.name: profile.default_model
+            for profile in profiles.values()
+            if profile.default_model
+        }
 
     @staticmethod
     def _cam_endpoints_from(config: DaemonConfig) -> dict[str, dict[str, Any]]:
@@ -1474,6 +1491,9 @@ class JobManager:
                     self._baton_adapter._backend_pool.invalidate()
                 applied.append(f"instrument_profiles: {len(merged_profiles)}")
                 if self._baton_adapter is not None:
+                    self._baton_adapter.sync_default_models(
+                        self._default_models_from_profiles(merged_profiles)
+                    )
                     diff = self._baton_adapter.sync_model_concurrency(
                         self._model_caps_from_profiles(merged_profiles)
                     )
@@ -1963,19 +1983,17 @@ class JobManager:
             else:
                 sheet_state.fire_at = None
 
-            # Rate limit expiry from instrument state
-            rate_inst = baton_state.instrument_name
-            inst_state = (
-                self._baton_adapter._baton.get_instrument_state(rate_inst)
+            # Rate limit expiry of the route this sheet is on: its
+            # instrument's hold, or its own model's (GH #640).
+            route_expiry = (
+                self._baton_adapter._baton.route_hold_expires_at(
+                    baton_state.instrument_name or "", baton_state.model
+                )
                 if self._baton_adapter
                 else None
             )
-            if (
-                inst_state
-                and inst_state.rate_limited
-                and inst_state.rate_limit_expires_at is not None
-            ):
-                delta_rl = inst_state.rate_limit_expires_at - time.monotonic()
+            if route_expiry is not None:
+                delta_rl = route_expiry - time.monotonic()
                 sheet_state.rate_limit_expires_at = (
                     datetime.now(UTC) + timedelta(seconds=delta_rl) if delta_rl > 0 else None
                 )
@@ -5997,6 +6015,7 @@ class JobManager:
         wait_seconds: float,
         job_id: str,
         sheet_num: int,
+        model: str | None = None,
     ) -> None:
         """Forward baton rate limit events to the coordinator (#206).
 
@@ -6006,11 +6025,20 @@ class JobManager:
         the baton's instrument state. Consumers: backpressure escalation,
         submit-time "clears in Ns" warnings, the (inactive) scheduler.
         """
+        if model is None:
+            await self._rate_coordinator.report_rate_limit(
+                instrument=instrument,
+                wait_seconds=wait_seconds,
+                job_id=job_id,
+                sheet_num=sheet_num,
+            )
+            return
         await self._rate_coordinator.report_rate_limit(
             instrument=instrument,
             wait_seconds=wait_seconds,
             job_id=job_id,
             sheet_num=sheet_num,
+            model=model,
         )
 
     @staticmethod

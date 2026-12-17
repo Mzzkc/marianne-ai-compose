@@ -213,7 +213,7 @@ mzt status my-score
 # Option 2: Manually clear stale rate limits
 mzt clear-rate-limits
 
-# Option 3: Clear limits for a specific instrument
+# Option 3: Clear every limit on one instrument (its own and each model's)
 mzt clear-rate-limits --instrument claude-code
 
 # Resume execution if auto-resume didn't trigger

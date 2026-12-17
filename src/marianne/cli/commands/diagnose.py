@@ -1511,7 +1511,10 @@ def _format_dispatch_wait_entry(entry: dict[str, Any]) -> str:
             return f"waiting for global capacity ({running}/{limit})"
         return "waiting for global capacity"
     if reason == "rate_limited":
-        return f"waiting for rate limit: {details.get('instrument', 'instrument')}"
+        instrument = details.get("instrument", "instrument")
+        model = details.get("model")
+        held = f"{instrument} model {model}" if model else instrument
+        return f"waiting for rate limit: {held}"
     if reason == "circuit_breaker":
         return f"waiting for circuit breaker: {details.get('instrument', 'instrument')}"
     if reason == "stagger":

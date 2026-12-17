@@ -149,7 +149,9 @@ FlowConcertCallback = Callable[
 # sheet_num). The manager injects its ``_on_rate_limit`` here; the adapter
 # only ever WRITES through it (the baton's own InstrumentState remains the
 # single authority for dispatch decisions).
-RateLimitReporter = Callable[[str, float, str, int], Awaitable[None]]
+# A limit that named its model passes it as a fifth argument (GH #640); a
+# limit on the whole instrument is reported with four, as it always was.
+RateLimitReporter = Callable[..., Awaitable[None]]
 
 # #133: sync provider of runtime diagnostics for failure-evidence enrichment.
 # job_id -> {"observer_events": [ObserverEvent-shaped dicts, newest first],
@@ -4671,6 +4673,16 @@ class BatonAdapter:
             self._baton.enqueue_dispatch_retry()
         return diff
 
+    def sync_default_models(self, defaults: dict[str, str]) -> None:
+        """Replace the instrument → default model map from fresh profiles.
+
+        Delegates to ``BatonCore.sync_default_models`` and wakes the dispatch
+        loop: a sheet that names no model is held or released by a rate limit
+        according to its profile's default (GH #640).
+        """
+        self._baton.sync_default_models(defaults)
+        self._baton.enqueue_dispatch_retry()
+
     def model_concurrency_snapshot(self) -> dict[str, int]:
         """Live per-model cap map copy (for status exposure, #408)."""
         return self._baton.model_concurrency_snapshot()
@@ -5414,18 +5426,28 @@ class BatonAdapter:
         if self._rate_limit_reporter is None:
             return
         try:
-            await self._rate_limit_reporter(
-                event.instrument,
-                event.wait_seconds,
-                event.job_id,
-                event.sheet_num,
-            )
+            if event.model is None:
+                await self._rate_limit_reporter(
+                    event.instrument,
+                    event.wait_seconds,
+                    event.job_id,
+                    event.sheet_num,
+                )
+            else:
+                await self._rate_limit_reporter(
+                    event.instrument,
+                    event.wait_seconds,
+                    event.job_id,
+                    event.sheet_num,
+                    event.model,
+                )
         except Exception:  # noqa: BLE001 — structured logger reports adapter.rate_limit_report_failed
             _logger.warning(
                 "adapter.rate_limit_report_failed",
                 exc_info=True,
                 extra={
                     "instrument": event.instrument,
+                    "model": event.model,
                     "job_id": event.job_id,
                     "sheet_num": event.sheet_num,
                 },

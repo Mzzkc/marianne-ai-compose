@@ -194,7 +194,7 @@ class CircuitBreakerConfig(BaseModel):
         default=True,
         description=(
             "Reserved. Rate limits detected by any job already pause "
-            "dispatch to the limited instrument for ALL jobs in the "
+            "dispatch to the limited instrument and model for ALL jobs in the "
             "conductor (structural, matches this default). Setting False "
             "has no effect in-process; kept for score compatibility."
         ),
