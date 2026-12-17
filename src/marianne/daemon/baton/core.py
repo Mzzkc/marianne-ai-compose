@@ -664,6 +664,8 @@ class BatonCore:
         if instrument is not None and instrument not in self._instruments:
             # ``instrument:model``, the name status shows for a held model
             # (GH #640): clear that one hold and leave the instrument's others.
+            # A registered instrument whose own name has a colon never gets
+            # here: its name is tried as an instrument first.
             return self._clear_route_hold(instrument)
         if instrument is not None:
             # Specific instrument — look it up. If not found, targets is
@@ -2645,7 +2647,12 @@ class BatonCore:
         # getattr guards against __new__-constructed instances in tests.
         routes = getattr(self, "_dispatched_routes", None)
         if routes is not None:
-            routes[(event.job_id, event.sheet_num)] = (event.instrument, sheet.model)
+            # Resolved now: a sheet that names no model runs the default the
+            # profile has at dispatch, whatever a reload makes it later.
+            routes[(event.job_id, event.sheet_num)] = (
+                event.instrument,
+                self.route_model(event.instrument, sheet.model),
+            )
         self._state_dirty = True
 
     def _handle_rate_limit_hit(self, event: RateLimitHit) -> None:

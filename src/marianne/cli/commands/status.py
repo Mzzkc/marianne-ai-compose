@@ -1482,7 +1482,8 @@ def _render_sheet_details(job: CheckpointState) -> None:
             status_str += f" [dim]({format_duration(sheet.execution_duration_seconds)})[/dim]"
         dispatch_wait = format_dispatch_wait(sheet)
         if dispatch_wait:
-            status_str += f" [dim]({dispatch_wait})[/dim]"
+            # The label names a model; model names carry brackets.
+            status_str += f" [dim]({escape(dispatch_wait)})[/dim]"
 
         error_str = ""
         if sheet.error_message:
@@ -1739,7 +1740,7 @@ def _render_sheet_summary(job: CheckpointState) -> None:
 
             dispatch_wait = format_dispatch_wait(sheet)
             if dispatch_wait:
-                sheet_parts.append(f"[yellow]{dispatch_wait}[/yellow]")
+                sheet_parts.append(f"[yellow]{escape(dispatch_wait)}[/yellow]")
 
             # Error message for failed sheets
             if sheet.error_message:

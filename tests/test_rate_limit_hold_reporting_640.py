@@ -581,3 +581,76 @@ def test_compile_does_not_offer_an_instrument_with_a_held_model_and_no_default()
 def test_compile_whole_instrument_limit_is_excluded_as_before() -> None:
     assert _compile_offers({HARNESS: 600.0}, MODEL_B) == set()
     assert _compile_offers({}, None) == {HARNESS}
+
+
+# ---------------------------------------------------------------------------
+# Found by the second-round review of the fixes
+# ---------------------------------------------------------------------------
+
+
+def _held_job(models: tuple[str, ...]) -> Any:
+    from marianne.core.checkpoint import CheckpointState, JobStatus, SheetState
+
+    sheets = {}
+    for num, name in enumerate(models, start=1):
+        sheet = SheetState(sheet_num=num, instrument_name=HARNESS)
+        sheet.mark_dispatch_blocked("rate_limited", {"instrument": HARNESS, "model": name})
+        sheets[num] = sheet
+    return CheckpointState(
+        job_id="j1",
+        job_name="j1",
+        total_sheets=len(models),
+        status=JobStatus.RUNNING,
+        sheets=sheets,
+    )
+
+
+def test_every_status_view_prints_bracketed_model_names_as_written() -> None:
+    """The wait label carries the model into the sheet table and the summary too."""
+    import importlib
+
+    status_module = importlib.import_module("marianne.cli.commands.status")
+    job = _held_job(_BRACKETED)
+
+    for render in (status_module._render_sheet_details, status_module._render_sheet_summary):
+        with status_module.console.capture() as capture:
+            render(job)
+        shown = capture.get()
+        # The sheet table wraps the label across cell lines, so the name is
+        # looked for on its own: brackets and all, nothing eaten as markup.
+        for name in _BRACKETED:
+            assert name in shown, (render.__name__, name)
+
+
+def test_full_status_output_survives_a_bracketed_model_name() -> None:
+    import importlib
+
+    status_module = importlib.import_module("marianne.cli.commands.status")
+
+    with status_module.console.capture() as capture:
+        status_module._output_status_rich(_held_job(_BRACKETED))
+
+    assert "odd[/bold]" in capture.get()
+
+
+def test_diagnose_prints_bracketed_model_names_as_written() -> None:
+    import importlib
+
+    diagnose_module = importlib.import_module("marianne.cli.commands.diagnose")
+    report = {
+        "execution_timeline": [
+            {
+                "sheet_num": num,
+                "dispatch_blocked_reason": "rate_limited",
+                "dispatch_blocked_details": {"instrument": HARNESS, "model": name},
+            }
+            for num, name in enumerate(_BRACKETED, start=1)
+        ]
+    }
+
+    with diagnose_module.console.capture() as capture:
+        diagnose_module._display_diagnostic_report(_held_job(_BRACKETED), report)
+    shown = capture.get()
+
+    for name in _BRACKETED:
+        assert f"waiting for rate limit: {HARNESS} model {name}" in shown

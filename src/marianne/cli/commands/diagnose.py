@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 import typer
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
@@ -1612,7 +1613,10 @@ def _display_diagnostic_report(job: CheckpointState, report: dict[str, Any]) -> 
             wait = _format_dispatch_wait_entry(entry)
             at = entry.get("dispatch_blocked_at")
             suffix = f" since {at[:19]}" if isinstance(at, str) else ""
-            console.print(f"  Sheet {sheet_num}: [yellow]{wait}[/yellow][dim]{suffix}[/dim]")
+            # The label names a model; model names carry brackets.
+            console.print(
+                f"  Sheet {sheet_num}: [yellow]{escape(wait)}[/yellow][dim]{suffix}[/dim]"
+            )
         if len(dispatch_waits) > 20:
             console.print(
                 f"  [dim]... and {len(dispatch_waits) - 20} more dispatch waits[/dim]"

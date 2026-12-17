@@ -556,3 +556,54 @@ async def test_a_hit_with_an_empty_model_name_holds_the_whole_instrument() -> No
     assert HARNESS in baton.get_rate_limited_instruments()
     baton._handle_rate_limit_expired(RateLimitExpired(instrument=HARNESS, model=""))
     assert HARNESS not in baton.get_rate_limited_instruments()
+
+
+@pytest.mark.asyncio
+async def test_default_model_sheet_is_charged_to_the_default_not_the_backends_echo() -> None:
+    """The sheet names no model; the profile default is what was dispatched.
+
+    Found by the second-round review: the dispatched route's model was read
+    unresolved, so for a default-model sheet the backend's echo still won.
+    """
+    baton = _baton({1: _sheet(1, None)})
+    baton.sync_default_models({HARNESS: MODEL_A})
+    sheet = baton._jobs["j1"].sheets[1]
+    _result, seen = await _dispatch(baton)
+    assert seen == [(1, HARNESS, None)]
+
+    await baton.handle_event(_refused(1, f"{MODEL_A}-as-the-harness-names-it"))
+    await _drain(baton)
+
+    assert baton.route_limited(HARNESS, None)
+    assert baton.route_hold_expires_at(HARNESS, MODEL_A) is not None
+    assert sheet.status is BatonSheetStatus.WAITING
+    _result, seen_again = await _dispatch(baton)
+    assert seen_again == []
+
+
+@pytest.mark.asyncio
+async def test_default_changed_mid_flight_charges_the_default_that_was_dispatched() -> None:
+    baton = _baton({1: _sheet(1, None)})
+    baton.sync_default_models({HARNESS: MODEL_A})
+    await _dispatch(baton)
+    baton.sync_default_models({HARNESS: MODEL_B})
+
+    await baton.handle_event(_refused(1, MODEL_A))
+    await _drain(baton)
+
+    assert baton.route_hold_expires_at(HARNESS, MODEL_A) is not None
+    assert baton.route_hold_expires_at(HARNESS, MODEL_B) is None
+
+
+def test_an_instrument_named_with_a_colon_is_cleared_as_an_instrument() -> None:
+    """``a:b`` registered as an instrument wins over model ``b`` on instrument ``a``."""
+    baton = BatonCore()
+    for name in ("a", "a:b"):
+        baton.register_instrument(name)
+    baton._handle_rate_limit_hit(_hit("b", instrument="a"))
+    baton._handle_rate_limit_hit(_hit(None, instrument="a:b"))
+
+    assert baton.clear_instrument_rate_limit("a:b") == 1
+
+    assert "a:b" not in baton.get_rate_limited_instruments()
+    assert baton.route_hold_expires_at("a", "b") is not None
