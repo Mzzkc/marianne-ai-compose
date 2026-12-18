@@ -14,7 +14,6 @@ the daemon's asyncio event loop — even under heavy concurrent load.
 from __future__ import annotations
 
 import math
-import sqlite3
 import time
 from dataclasses import dataclass, field
 from enum import Enum
@@ -254,19 +253,24 @@ class JobRegistry:
             ("running_seconds", "REAL NOT NULL DEFAULT 0"),
             ("terminal_reason", "TEXT"),
         ]
+        cursor = await conn.execute("PRAGMA table_info(jobs)")
+        existing = {row[1] for row in await cursor.fetchall()}
+        await cursor.close()
         for col_name, col_type in new_columns:
-            try:
-                await conn.execute(
-                    f"ALTER TABLE jobs ADD COLUMN {col_name} {col_type}"
-                )
-            except sqlite3.OperationalError:
-                _logger.debug("registry.migrate_column_exists", column=col_name)
-            except sqlite3.DatabaseError:
-                _logger.warning(
-                    "registry.migrate_unexpected_error",
-                    column=col_name,
-                    exc_info=True,
-                )
+            if col_name in existing:
+                continue
+            await conn.execute(
+                f"ALTER TABLE jobs ADD COLUMN {col_name} {col_type}"
+            )
+        cursor = await conn.execute("PRAGMA table_info(jobs)")
+        present = {row[1] for row in await cursor.fetchall()}
+        await cursor.close()
+        missing = [name for name, _ in new_columns if name not in present]
+        if missing:
+            raise RuntimeError(
+                "JobRegistry migration incomplete; missing columns: "
+                + ", ".join(missing)
+            )
 
     async def register_job(
         self,

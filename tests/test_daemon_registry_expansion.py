@@ -206,6 +206,84 @@ class TestSchemaMigration:
         await reg2.open()  # Should not raise
         await reg2.close()
 
+    @pytest.mark.asyncio
+    async def test_migration_raises_when_alter_fails(self, tmp_path: Path):
+        """An ALTER that fails for a reason other than an existing column raises (#630)."""
+        import sqlite3
+
+        import aiosqlite
+
+        db_path = tmp_path / "locked.db"
+        async with aiosqlite.connect(str(db_path)) as conn:
+            await conn.execute("""
+                CREATE TABLE jobs (
+                    job_id TEXT PRIMARY KEY,
+                    config_path TEXT NOT NULL,
+                    workspace TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'queued',
+                    pid INTEGER,
+                    submitted_at REAL NOT NULL,
+                    started_at REAL,
+                    completed_at REAL,
+                    error_message TEXT
+                )
+            """)
+            await conn.commit()
+
+            class FailingAlter:
+                async def execute(self, sql, *args, **kwargs):
+                    if sql.lstrip().upper().startswith("ALTER TABLE"):
+                        raise sqlite3.OperationalError("database is locked")
+                    return await conn.execute(sql, *args, **kwargs)
+
+            with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+                await JobRegistry._migrate_schema(FailingAlter())  # type: ignore[arg-type]
+
+    @pytest.mark.asyncio
+    async def test_migration_refuses_incomplete_schema(self, tmp_path: Path):
+        """Every migrated column must be present after ALTERs, or migration fails (#630)."""
+        import aiosqlite
+
+        db_path = tmp_path / "incomplete.db"
+        async with aiosqlite.connect(str(db_path)) as conn:
+            await conn.execute("""
+                CREATE TABLE jobs (
+                    job_id TEXT PRIMARY KEY,
+                    config_path TEXT NOT NULL,
+                    workspace TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'queued',
+                    pid INTEGER,
+                    submitted_at REAL NOT NULL,
+                    started_at REAL,
+                    completed_at REAL,
+                    error_message TEXT
+                )
+            """)
+            await conn.commit()
+
+            class StuckColumn:
+                async def execute(self, sql, *args, **kwargs):
+                    cursor = await conn.execute(sql, *args, **kwargs)
+                    if sql.lstrip().upper().startswith("PRAGMA TABLE_INFO"):
+                        return _HiddenColumnCursor(cursor)
+                    return cursor
+
+            with pytest.raises(RuntimeError, match="terminal_reason"):
+                await JobRegistry._migrate_schema(StuckColumn())  # type: ignore[arg-type]
+
+
+class _HiddenColumnCursor:
+    """Cursor wrapper whose PRAGMA table_info hides one column."""
+
+    def __init__(self, cursor):
+        self._cursor = cursor
+
+    async def fetchall(self):
+        return [row for row in await self._cursor.fetchall() if row[1] != "terminal_reason"]
+
+    async def close(self):
+        await self._cursor.close()
+
 
 # ─── list_jobs with expansion fields ─────────────────────────────────
 
