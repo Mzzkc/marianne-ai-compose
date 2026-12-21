@@ -78,24 +78,41 @@ _TRANSCRIPT_DIR = Path.home() / ".marianne" / "interactive-logs"
 
 
 
+# GH #645: how many rotated copies of one session name are kept. Older ones are
+# deleted when a newer one is rotated in, so a name reused over and over (a long
+# fallback chain, a test) cannot fill the log directory.
+MAX_ROTATED_EVIDENCE = 5
+
+
+def _rotation_number(path: Path, rotated_name: str) -> int | None:
+    """The ``N`` of ``<rotated_name>.N``, or None when ``path`` is not one."""
+    suffix = path.name[len(rotated_name) + 1:]
+    return int(suffix) if path.name.startswith(f"{rotated_name}.") and suffix.isdigit() else None
+
+
 def rotate_earlier_session_evidence(*paths: Path) -> None:
     """Move aside what an earlier session of the same name left (GH #645).
 
     A fallback attempt runs under the attempt number of the attempt it
     replaces, so it gets the same session name and the same transcript and
-    supervisor-report paths. Each existing non-empty file is renamed to the
-    first free ``<name>.1``, ``<name>.2``, ... so the screen that made the
-    earlier attempt end is still on disk after the next one starts. An empty
-    file holds no evidence and is left for the new session to truncate.
+    supervisor-report paths. Each existing non-empty file is renamed to
+    ``<name>.N`` with N one above the highest number in use, so the numbers
+    only grow and the oldest copy is always the lowest. Only the newest
+    :data:`MAX_ROTATED_EVIDENCE` copies of each file are kept. An empty file
+    holds no evidence and is left for the new session to truncate.
     """
     for path in paths:
         try:
             if not path.is_file() or path.stat().st_size == 0:
                 continue
-            number = 1
-            while (rotated := path.with_name(f"{path.name}.{number}")).exists():
-                number += 1
-            path.rename(rotated)
+            numbers = sorted(
+                number
+                for other in path.parent.glob(f"{path.name}.*")
+                if (number := _rotation_number(other, path.name)) is not None
+            )
+            path.rename(path.with_name(f"{path.name}.{(numbers[-1] if numbers else 0) + 1}"))
+            for number in numbers[: max(0, len(numbers) + 1 - MAX_ROTATED_EVIDENCE)]:
+                path.with_name(f"{path.name}.{number}").unlink(missing_ok=True)
         except OSError as e:
             # Evidence is best-effort; failing to keep it must not fail the
             # attempt, but the loss is logged where the evidence would be.

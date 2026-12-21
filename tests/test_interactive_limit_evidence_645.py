@@ -12,14 +12,17 @@ was limited?" after the fact:
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 import structlog.testing
 
+from marianne.core.checkpoint import CheckpointState, JobStatus
 from marianne.execution.instruments.interactive import backend as backend_module
 from marianne.execution.instruments.interactive.backend import (
     InteractiveCliBackend,
+    rotate_earlier_session_evidence,
     session_name,
 )
 from tests.test_interactive_mode import (
@@ -148,3 +151,142 @@ class TestProviderErrorScreenLogCarriesEvidence:
         # Capped: a few hundred characters around the match, never the screen.
         assert len(tail) <= 600
         assert len(tail) < len(quota_screen) / 4
+
+
+class TestRotatedEvidenceIsCapped:
+    """Item 6 of the review: rotated copies never pile up without end."""
+
+    MAX_ROTATED = 5
+
+    def _rotated(self, log_dir: Path, name: str) -> list[str]:
+        return sorted(
+            (p.name for p in log_dir.glob(f"{name}.log.*")),
+            key=lambda n: int(n.rsplit(".", 1)[1]),
+        )
+
+    def test_only_the_newest_few_rotated_transcripts_are_kept(
+        self, tmp_path: Path,
+    ) -> None:
+        name = session_name("job-1", 1, 1)
+        log = tmp_path / f"{name}.log"
+        for generation in range(1, 13):
+            log.write_text(f"generation {generation}", encoding="utf-8")
+            rotate_earlier_session_evidence(log)
+
+        kept = self._rotated(tmp_path, name)
+        assert len(kept) == self.MAX_ROTATED
+        # Oldest dropped, newest kept, still oldest first by number.
+        contents = [(tmp_path / n).read_text(encoding="utf-8") for n in kept]
+        assert contents == [f"generation {g}" for g in range(8, 13)]
+
+    def test_the_cap_applies_to_each_file_separately(self, tmp_path: Path) -> None:
+        name = session_name("job-1", 1, 1)
+        log = tmp_path / f"{name}.log"
+        report = tmp_path / f"{name}.supervisor.json"
+        for generation in range(1, 9):
+            log.write_text(f"log {generation}", encoding="utf-8")
+            report.write_text(f"report {generation}", encoding="utf-8")
+            rotate_earlier_session_evidence(log, report)
+
+        assert len(list(tmp_path.glob(f"{name}.log.*"))) == self.MAX_ROTATED
+        assert len(list(tmp_path.glob(f"{name}.supervisor.json.*"))) == self.MAX_ROTATED
+
+    def test_a_gap_in_the_numbers_never_reuses_or_overwrites_a_newer_copy(
+        self, tmp_path: Path,
+    ) -> None:
+        name = session_name("job-1", 1, 1)
+        log = tmp_path / f"{name}.log"
+        (tmp_path / f"{name}.log.1").write_text("old one", encoding="utf-8")
+        (tmp_path / f"{name}.log.3").write_text("old three", encoding="utf-8")
+        log.write_text("current", encoding="utf-8")
+
+        rotate_earlier_session_evidence(log)
+
+        assert (tmp_path / f"{name}.log.3").read_text(encoding="utf-8") == "old three"
+        assert (tmp_path / f"{name}.log.4").read_text(encoding="utf-8") == "current"
+
+
+def _stream_state(started_at: datetime | None = None) -> CheckpointState:
+    return CheckpointState(
+        job_id="alpha", job_name="alpha", status=JobStatus.COMPLETED, total_sheets=1,
+        started_at=started_at,
+    )
+
+
+class TestDashboardStreamListsRotatedTranscripts:
+    """The dashboard stream has its own copy of the discovery and the order."""
+
+    def test_rotated_copies_are_listed_in_numeric_order_before_the_current_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from marianne.dashboard.routes.stream import _append_interactive_log_sources
+
+        monkeypatch.setenv("HOME", str(tmp_path))
+        log_dir = tmp_path / ".marianne" / "interactive-logs"
+        log_dir.mkdir(parents=True)
+        for name in (
+            "mzt-alpha-s1-a1.log", "mzt-alpha-s1-a1.log.1", "mzt-alpha-s1-a1.log.2",
+            "mzt-alpha-s1-a1.log.9", "mzt-alpha-s1-a1.log.10", "mzt-alpha-s1-a2.log",
+            "mzt-alpha-s1-a1.supervisor.json", "mzt-alpha-s1-a1.log.bak",
+        ):
+            (log_dir / name).write_text("screen\n")
+        sources: list = []
+
+        _append_interactive_log_sources(sources, set(), "alpha", _stream_state())
+
+        assert [s.path.name for s in sources] == [
+            "mzt-alpha-s1-a1.log.1", "mzt-alpha-s1-a1.log.2", "mzt-alpha-s1-a1.log.9",
+            "mzt-alpha-s1-a1.log.10", "mzt-alpha-s1-a1.log", "mzt-alpha-s1-a2.log",
+        ]
+
+
+class TestEvidenceTailIsCapped:
+    """Item 4/7 of the review: the logged tail is a few hundred characters of
+    screen text around the match, whatever the screen holds."""
+
+    async def _log_for(self, tmp_path: Path, region_text: str, pattern: str) -> dict:
+        cfg = make_interactive_config(rate_limit_screen_patterns=[pattern])
+        screen_text = f"{region_text}\n❯ \nstatus line\n0 tokens"
+
+        def screen() -> str:
+            return screen_text if any("Enter" in k for k in fake.sent_keys) else READY_SCREEN
+
+        fake = FakeTmux([screen])
+        with structlog.testing.capture_logs() as logs:
+            result = await run_driver(fake, tmp_path, config=cfg)
+        assert result.outcome == "provider_error"
+        return next(e for e in logs if e["event"] == "interactive_provider_error_screen")
+
+    async def test_text_far_from_the_match_is_not_logged(self, tmp_path: Path) -> None:
+        """A long line with something that must not be logged a thousand
+        characters away on either side of the match."""
+        before = "SECRET-BEFORE " + "a" * 1500
+        after = "b" * 1500 + " SECRET-AFTER"
+        entry = await self._log_for(
+            tmp_path, f"{before} Usage limit reached {after}", r"Usage limit reached",
+        )
+        tail = entry["screen_tail"]
+        assert "Usage limit reached" in tail
+        assert "SECRET-BEFORE" not in tail
+        assert "SECRET-AFTER" not in tail
+
+    async def test_the_window_after_the_match_is_a_few_hundred_characters(
+        self, tmp_path: Path,
+    ) -> None:
+        """Text 340 characters after the match is outside the window (the cap
+        alone would let it in when the window is widened: 200 before + match +
+        340 is under 600)."""
+        entry = await self._log_for(
+            tmp_path,
+            "a" * 400 + " Usage limit reached " + "b" * 340 + " FAR-AFTER " + "c" * 400,
+            r"Usage limit reached",
+        )
+        assert "FAR-AFTER" not in entry["screen_tail"]
+        assert entry["screen_tail"].endswith("b" * 100)
+
+    async def test_a_very_long_match_is_cut_to_the_cap(self, tmp_path: Path) -> None:
+        entry = await self._log_for(
+            tmp_path, "Usage limit reached " + "x" * 3000, r"Usage limit reached x*",
+        )
+        assert len(entry["screen_tail"]) <= 600
+        assert entry["screen_tail"].startswith("Usage limit reached")
