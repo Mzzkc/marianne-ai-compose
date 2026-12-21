@@ -1,0 +1,271 @@
+"""A rate-limit block is never shortened by a later hit.
+
+Several sheets can be in flight on one route when its provider starts refusing.
+Each reports the limit with the wait its own output stated: one read the
+provider's reset time, another saw only a generic refusal and reports the
+default for an unknown wait. Those are observations of ONE limit. The baton
+used to let the latest report win ("a new rate limit hit supersedes the
+previous wait period"), so a 60 second guess cut a 24 hour block to 60
+seconds, while the daemon's mirror of the same limit kept the longer one.
+
+The rule these tests pin:
+
+- on one route the block in force is the later of the block already held and
+  the one the new hit asks for; a shorter hit changes neither the expiry nor
+  the timer;
+- a longer hit extends the block and replaces that route's timer;
+- the hit's own sheet still waits, whatever the hit did to the block;
+- a wait that is missing, not finite or not positive is unknown, and an
+  unknown wait is 60 seconds; a wait beyond the 24 hour cap is the cap;
+- the baton and the daemon's mirror hold the same block for the same hits.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+import pytest
+
+from marianne.core.constants import RESET_TIME_MAXIMUM_WAIT_SECONDS
+from marianne.daemon.baton.core import BatonCore
+from marianne.daemon.baton.dispatch import dispatch_ready
+from marianne.daemon.baton.events import RateLimitHit, SheetAttemptResult
+from marianne.daemon.baton.state import BatonSheetStatus, SheetExecutionState
+from marianne.daemon.rate_coordinator import RateLimitCoordinator
+
+HARNESS = "harness"
+MODEL_A = "provider-a-large"
+MODEL_B = "provider-b-large"
+DAY = 86400.0
+UNKNOWN_WAIT = 60.0
+
+
+class _Timer:
+    """Records what the baton schedules and cancels; never fires on its own."""
+
+    def __init__(self) -> None:
+        self.scheduled: list[tuple[float, Any]] = []
+        self.cancelled: list[int] = []
+
+    def schedule(self, delay_seconds: float, event: Any) -> int:
+        self.scheduled.append((delay_seconds, event))
+        return len(self.scheduled) - 1
+
+    def cancel(self, handle: int) -> bool:
+        self.cancelled.append(handle)
+        return True
+
+    def live(self) -> list[tuple[float, Any]]:
+        return [
+            entry
+            for handle, entry in enumerate(self.scheduled)
+            if handle not in self.cancelled
+        ]
+
+
+def _sheet(num: int, model: str | None) -> SheetExecutionState:
+    sheet = SheetExecutionState(
+        sheet_num=num,
+        instrument_name=HARNESS,
+        model=model,
+        max_retries=1,
+        max_completion=5,
+        status=BatonSheetStatus.PENDING,
+    )
+    sheet.remember_primary_identity()
+    return sheet
+
+
+def _baton(sheets: dict[int, SheetExecutionState], timer: _Timer) -> BatonCore:
+    baton = BatonCore(timer=timer)
+    baton.register_instrument(HARNESS, max_concurrent=8)
+    baton.register_job("j1", sheets, {})
+    return baton
+
+
+def _hit(model: str | None, wait: float, *, sheet_num: int = 1) -> RateLimitHit:
+    return RateLimitHit(
+        instrument=HARNESS, model=model, wait_seconds=wait, job_id="j1", sheet_num=sheet_num
+    )
+
+
+def _remaining(baton: BatonCore, model: str | None) -> float:
+    expires_at = baton.route_hold_expires_at(HARNESS, model)
+    assert expires_at is not None, "the route is not held"
+    return expires_at - time.monotonic()
+
+
+# ---------------------------------------------------------------------------
+# The block in force is the later one
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("model", [MODEL_A, None], ids=["one-model", "whole-instrument"])
+def test_a_shorter_second_hit_leaves_the_longer_block_in_force(model: str | None) -> None:
+    timer = _Timer()
+    baton = _baton({1: _sheet(1, MODEL_A)}, timer)
+
+    baton._handle_rate_limit_hit(_hit(model, DAY))
+    baton._handle_rate_limit_hit(_hit(model, 60.0))
+
+    assert _remaining(baton, model) > DAY - 5.0
+    assert timer.cancelled == [], "the timer of the longer block is not cancelled"
+    assert [delay for delay, _event in timer.live()] == [DAY]
+
+
+@pytest.mark.parametrize("model", [MODEL_A, None], ids=["one-model", "whole-instrument"])
+def test_a_longer_second_hit_extends_the_block(model: str | None) -> None:
+    timer = _Timer()
+    baton = _baton({1: _sheet(1, MODEL_A)}, timer)
+
+    baton._handle_rate_limit_hit(_hit(model, 60.0))
+    baton._handle_rate_limit_hit(_hit(model, DAY))
+
+    assert _remaining(baton, model) > DAY - 5.0
+    assert timer.cancelled == [0]
+    assert [delay for delay, _event in timer.live()] == [DAY]
+
+
+def test_a_shorter_hit_on_another_model_does_not_touch_this_models_block() -> None:
+    timer = _Timer()
+    baton = _baton({1: _sheet(1, MODEL_A), 2: _sheet(2, MODEL_B)}, timer)
+
+    baton._handle_rate_limit_hit(_hit(MODEL_A, DAY))
+    baton._handle_rate_limit_hit(_hit(MODEL_B, 60.0, sheet_num=2))
+
+    assert _remaining(baton, MODEL_A) > DAY - 5.0
+    assert _remaining(baton, MODEL_B) < 61.0
+    assert timer.cancelled == []
+
+
+def test_the_hits_own_sheet_still_waits_when_the_block_is_unchanged() -> None:
+    """A straggler in flight is still refused work; only the block's length is kept."""
+    timer = _Timer()
+    sheets = {1: _sheet(1, MODEL_A), 2: _sheet(2, MODEL_A)}
+    baton = _baton(sheets, timer)
+    sheets[2].status = BatonSheetStatus.DISPATCHED
+
+    baton._handle_rate_limit_hit(_hit(MODEL_A, DAY))
+    sheets[2].status = BatonSheetStatus.DISPATCHED  # a straggler the first hit did not see
+    baton._handle_rate_limit_hit(_hit(MODEL_A, 60.0, sheet_num=2))
+
+    assert sheets[2].status is BatonSheetStatus.WAITING
+
+
+def test_a_block_whose_timer_was_lost_gets_one_for_the_time_left() -> None:
+    """A held route with no timer would wait for an operator; the next hit re-arms it."""
+    timer = _Timer()
+    baton = _baton({1: _sheet(1, MODEL_A)}, timer)
+    baton._handle_rate_limit_hit(_hit(MODEL_A, DAY))
+    baton._rate_limit_timers.clear()
+
+    baton._handle_rate_limit_hit(_hit(MODEL_A, 60.0))
+
+    delay, event = timer.scheduled[-1]
+    assert (event.instrument, event.model) == (HARNESS, MODEL_A)
+    # The timer covers the time the block has left, not the new wait.
+    assert DAY - 5.0 < delay <= DAY
+    assert len(baton._rate_limit_timers) == 1
+
+
+# ---------------------------------------------------------------------------
+# What counts as a wait
+# ---------------------------------------------------------------------------
+
+
+def test_a_wait_beyond_the_cap_is_the_cap() -> None:
+    timer = _Timer()
+    baton = _baton({1: _sheet(1, MODEL_A)}, timer)
+
+    baton._handle_rate_limit_hit(_hit(MODEL_A, 1e9))
+
+    assert [delay for delay, _event in timer.live()] == [RESET_TIME_MAXIMUM_WAIT_SECONDS]
+    assert _remaining(baton, MODEL_A) <= RESET_TIME_MAXIMUM_WAIT_SECONDS
+
+
+def _refused(wait: float | None) -> SheetAttemptResult:
+    return SheetAttemptResult(
+        job_id="j1",
+        sheet_num=1,
+        instrument_name=HARNESS,
+        attempt=1,
+        execution_success=False,
+        rate_limited=True,
+        rate_limit_wait_seconds=wait,
+        model_used=MODEL_A,
+        validations_total=1,
+    )
+
+
+async def _refuse_dispatched_sheet(wait: float | None) -> tuple[BatonCore, _Timer]:
+    timer = _Timer()
+    baton = _baton({1: _sheet(1, MODEL_A)}, timer)
+
+    async def accept(job_id: str, sheet_num: int, sheet: SheetExecutionState) -> bool:
+        return True
+
+    await dispatch_ready(baton, baton.build_dispatch_config(), accept)
+    await baton.handle_event(_refused(wait))
+    while not baton.inbox.empty():
+        await baton.handle_event(baton.inbox.get_nowait())
+    return baton, timer
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stated",
+    [None, 0.0, -30.0, float("nan"), float("inf"), float("-inf")],
+    ids=["missing", "zero", "negative", "nan", "inf", "minus-inf"],
+)
+async def test_a_wait_that_is_not_a_usable_number_is_unknown(stated: float | None) -> None:
+    """Sixty seconds, the wait for an unknown reset: never a block with no end,
+    and never an immediate retry into a provider that has just refused."""
+    baton, timer = await _refuse_dispatched_sheet(stated)
+
+    assert [delay for delay, _event in timer.live()] == [UNKNOWN_WAIT]
+    assert UNKNOWN_WAIT - 5.0 < _remaining(baton, MODEL_A) <= UNKNOWN_WAIT
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("stated", "held"), [(5.0, 5.0), (600.0, 600.0), (1e9, DAY)])
+async def test_a_stated_wait_is_kept_up_to_the_cap(stated: float, held: float) -> None:
+    baton, timer = await _refuse_dispatched_sheet(stated)
+
+    assert [delay for delay, _event in timer.live()] == [held]
+    assert _remaining(baton, MODEL_A) <= held
+
+
+# ---------------------------------------------------------------------------
+# The baton and the daemon's mirror hold the same block
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "waits",
+    [(DAY, 60.0), (60.0, DAY), (600.0, 600.0), (1e9, 5.0)],
+    ids=["long-then-short", "short-then-long", "equal", "over-cap-then-short"],
+)
+@pytest.mark.parametrize("model", [MODEL_A, None], ids=["one-model", "whole-instrument"])
+async def test_baton_and_mirror_agree_on_the_block(
+    waits: tuple[float, float], model: str | None
+) -> None:
+    timer = _Timer()
+    baton = _baton({1: _sheet(1, MODEL_A)}, timer)
+    mirror = RateLimitCoordinator()
+
+    for wait in waits:
+        hit = _hit(model, wait)
+        baton._handle_rate_limit_hit(hit)
+        await mirror.report_rate_limit(
+            instrument=hit.instrument,
+            wait_seconds=hit.wait_seconds,
+            job_id=hit.job_id,
+            sheet_num=hit.sheet_num,
+            model=hit.model,
+        )
+
+    limited, mirror_remaining = await mirror.is_rate_limited(HARNESS, model)
+    assert limited is True
+    assert _remaining(baton, model) == pytest.approx(mirror_remaining, abs=2.0)

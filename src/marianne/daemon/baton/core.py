@@ -22,6 +22,7 @@ See: ``docs/plans/2026-03-26-baton-design.md`` for the full architecture.
 from __future__ import annotations
 
 import asyncio
+import math
 import random
 import time
 from collections.abc import Awaitable, Callable
@@ -33,7 +34,8 @@ if TYPE_CHECKING:
     from marianne.daemon.baton.dispatch import DispatchConfig
 
 from marianne.core.config.flow import LoopConfig, SheetTriggerConfig
-from marianne.core.constants import SHEET_NUM_KEY
+from marianne.core.constants import RESET_TIME_MAXIMUM_WAIT_SECONDS, SHEET_NUM_KEY
+from marianne.core.errors.classifier import UNKNOWN_RESET_TIME_WAIT_SECONDS
 from marianne.core.errors.codes import ErrorCode
 from marianne.core.flow_state import FlowState
 from marianne.core.logging import get_logger
@@ -124,6 +126,21 @@ class _JobRecord:
     config_path: Path | None = None
     flow: FlowEngine | None = None
     created_at: float = field(default_factory=time.time)
+
+
+
+def _usable_rate_limit_wait(stated: float | None) -> float:
+    """The wait to hold a route for, from what an attempt reported.
+
+    A wait that is missing, not finite or not positive is unknown, and an
+    unknown wait is ``UNKNOWN_RESET_TIME_WAIT_SECONDS``: nothing bounds how
+    often a sheet may wait on a limit, so retrying at once into a provider
+    that has just refused is a loop, and an infinite wait is a block that
+    never ends. A stated wait is kept, up to the cap every reset time has.
+    """
+    if stated is None or not math.isfinite(stated) or stated <= 0:
+        return UNKNOWN_RESET_TIME_WAIT_SECONDS
+    return min(stated, RESET_TIME_MAXIMUM_WAIT_SECONDS)
 
 
 class BatonCore:
@@ -2331,7 +2348,7 @@ class BatonCore:
             self._inbox.put_nowait(
                 RateLimitHit(
                     instrument=event.instrument_name,
-                    wait_seconds=event.rate_limit_wait_seconds or 60.0,
+                    wait_seconds=_usable_rate_limit_wait(event.rate_limit_wait_seconds),
                     job_id=event.job_id,
                     sheet_num=event.sheet_num,
                     model=limited_model,
@@ -2713,11 +2730,29 @@ class BatonCore:
         Sheets with fallback instruments advance to their fallback instead
         of waiting.
         """
-        # Update instrument-level state
+        # One limit can be reported several times, by every sheet that was in
+        # flight on the route, each with the wait its own output stated. The
+        # block in force is the later of the one held and the one asked for:
+        # a later, shorter report never shortens it. The daemon's mirror
+        # (``RateLimitCoordinator.report_rate_limit``) keeps the same rule and
+        # the same clamp, so the two agree.
+        wait_seconds = event.wait_seconds
+        if not math.isfinite(wait_seconds):
+            wait_seconds = 0.0
+        wait_seconds = max(0.0, min(wait_seconds, RESET_TIME_MAXIMUM_WAIT_SECONDS))
+        now = time.monotonic()
+        expires_at = now + wait_seconds
+        extended = True
         inst = self._instruments.get(event.instrument)
         if inst is not None:
-            expires_at = time.monotonic() + event.wait_seconds
             if not event.model:
+                held = inst.rate_limit_expires_at if inst.rate_limited else None
+            else:
+                held = inst.model_holds.get(event.model)
+            if held is not None and held >= expires_at:
+                extended = False
+                expires_at = held
+            elif not event.model:
                 inst.rate_limited = True
                 inst.rate_limit_expires_at = expires_at
             else:
@@ -2727,29 +2762,42 @@ class BatonCore:
         # Without this, WAITING sheets stay blocked forever unless manually
         # cleared via `mzt clear-rate-limits`. (F-112)
         if self._timer is not None:
-            # Cancel any existing timer for this route — a new rate limit
-            # hit supersedes the previous wait period. Another model's timer
-            # on the same instrument is left alone.
             # getattr guards against __new__-constructed instances in tests.
             timers = getattr(self, "_rate_limit_timers", {})
             timer_key = (event.instrument, event.model or None)
-            old_handle = timers.pop(timer_key, None)
-            if old_handle is not None:
-                self._timer.cancel(old_handle)
+            # The route's timer is replaced only when the block moved. A block
+            # left as it was keeps its timer; if that timer is gone the route
+            # gets one for the time the block has left, never for the new wait.
+            # Another model's timer on the same instrument is left alone.
+            if extended or timer_key not in timers:
+                old_handle = timers.pop(timer_key, None)
+                if old_handle is not None:
+                    self._timer.cancel(old_handle)
 
-            expiry_event = RateLimitExpired(
-                instrument=event.instrument, model=event.model or None
-            )
-            handle = self._timer.schedule(event.wait_seconds, expiry_event)
-            timers[timer_key] = handle
-            _logger.info(
-                "baton.rate_limit.timer_scheduled",
-                extra={
-                    "instrument": event.instrument,
-                    "model": event.model,
-                    "wait_seconds": event.wait_seconds,
-                },
-            )
+                delay = wait_seconds if extended else max(0.0, expires_at - now)
+                expiry_event = RateLimitExpired(
+                    instrument=event.instrument, model=event.model or None
+                )
+                handle = self._timer.schedule(delay, expiry_event)
+                timers[timer_key] = handle
+                _logger.info(
+                    "baton.rate_limit.timer_scheduled",
+                    extra={
+                        "instrument": event.instrument,
+                        "model": event.model,
+                        "wait_seconds": delay,
+                    },
+                )
+            else:
+                _logger.info(
+                    "baton.rate_limit.block_kept",
+                    extra={
+                        "instrument": event.instrument,
+                        "model": event.model,
+                        "asked_seconds": wait_seconds,
+                        "remaining_seconds": max(0.0, expires_at - now),
+                    },
+                )
 
         # Update sheet-level state — dispatched/running sheets on this
         # instrument across ALL jobs.  When model is specified, only

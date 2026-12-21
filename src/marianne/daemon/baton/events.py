@@ -238,10 +238,12 @@ class RateLimitHit:
 
 @dataclass(frozen=True)
 class RateLimitExpired:
-    """Timer fired — check if the rate-limited instrument is available again.
+    """Timer fired — the hold it was scheduled for has run out.
 
-    If the instrument is still unavailable, the baton schedules another
-    timer. If available, sheets waiting on this instrument become ready.
+    The baton ends that hold and returns the sheets waiting on it to pending,
+    unless another hold still covers their route. It does not ask the provider
+    anything and schedules no further timer: a route that is still limited
+    reports it on the next attempt, which starts a new hold.
 
     ``model`` names the one model whose hold ended; None ends the
     instrument-wide hold (GH #640).
