@@ -475,6 +475,99 @@ def _format_seconds(seconds: float | None) -> str:
     return f"(clears in {secs}s)"
 
 
+def _hold_remedy(clear_target: str, seconds: float | None) -> str:
+    """The step that ends a rate-limit hold: wait it out, or clear a stale one.
+
+    ``clear_target`` is what ``mzt clear-rate-limits -i`` takes: ``instrument`` or
+    ``instrument:model``. Reinstalling or logging in does not end a hold.
+    """
+    end = (
+        f"it {_format_seconds(seconds)[1:-1]}"
+        if seconds is not None
+        else "no end time is known"
+    )
+    return (
+        f"wait for the hold to end ({end}), or clear a stale hold with "
+        f"`mzt clear-rate-limits -i {clear_target}`"
+    )
+
+
+def _live_failure_remedy(
+    name: str, mode: str, reason: str, hold_seconds: float | None, held: bool
+) -> str:
+    """The recovery step for one failed live probe, chosen from its failure reason."""
+    verify = f"verify with `mzt instruments check {name} --live`"
+    head = f"{name}: live {mode} probe failed ({reason}). "
+    if reason == "RATE_LIMITED":
+        known = (
+            f" The conductor holds it {_format_seconds(hold_seconds)}."
+            if held
+            else ""
+        )
+        return (
+            head
+            + "The provider reports a rate limit, and only time ends it: "
+            "wait for its allowance to reset. If the conductor still holds it after the "
+            f"provider recovered, clear it with `mzt clear-rate-limits -i {name}`.{known} "
+            f"Then {verify}."
+        )
+    if reason in ("AUTH", "AUTH_FAILURE"):
+        return (
+            head
+            + "Correct this CLI's credentials: log in to it again (the provider "
+            f"rejected them), then {verify}."
+        )
+    if reason == "INSTRUMENT_UNAVAILABLE":
+        return (
+            head
+            + "The CLI or its server cannot be reached: install it, or start its server, "
+            f"then {verify}."
+        )
+    return (
+        head
+        + "Correct this CLI's credentials or model/provider configuration for the "
+        f"reported failure, then {verify}."
+    )
+
+
+def _unrunnable_reasons(
+    profile: InstrumentProfile,
+    *,
+    is_rate_limited: bool,
+    limit_seconds: float | None,
+    limited_models: dict[str, float | None],
+    default_held: bool,
+    execution_status: str,
+    execution_note: str | None,
+) -> list[str]:
+    """Why an installed agent profile cannot run now, each with the step that clears it."""
+    name = profile.name
+    reasons: list[str] = []
+    if execution_status == "unsupported":
+        note = f": {execution_note}" if execution_note else ""
+        reasons.append(f"{name} is {execution_status}{note}.")
+    if is_rate_limited:
+        reasons.append(
+            f"{name} is rate-limited {_format_seconds(limit_seconds)}: "
+            f"{_hold_remedy(name, limit_seconds)}."
+        )
+    elif default_held:
+        # A sheet that names no model runs the default; with it unknown, every
+        # held model could be the one that runs.
+        held = (
+            {profile.default_model: limited_models[profile.default_model]}
+            if profile.default_model and profile.default_model in limited_models
+            else limited_models
+        )
+        label = "default model" if profile.default_model in held else "model"
+        for model, seconds in sorted(held.items()):
+            reasons.append(
+                f"{name} {label} {model} is rate-limited {_format_seconds(seconds)}: "
+                f"{_hold_remedy(f'{name}:{model}', seconds)}."
+            )
+    return reasons
+
+
 _GEMINI_AUTH_ENV_VARS = (
     "GEMINI_API_KEY",
     "GOOGLE_API_KEY",
@@ -1005,6 +1098,8 @@ def doctor(
     )
     instrument_results: list[dict[str, Any]] = []
     ready_count = 0
+    # Why an installed agent is not runnable, each with the step that clears it.
+    unrunnable: list[str] = []
 
     for profile in all_profiles.values():
         # One probe for every command that answers "can this run here"
@@ -1057,6 +1152,18 @@ def doctor(
                 # A raw shell profile (`cli`) always "runs"; it is not an agent
                 # and must not make a fresh install read as ready.
                 ready_count += 1
+            elif not profile.raw_prompt:
+                unrunnable.extend(
+                    _unrunnable_reasons(
+                        profile,
+                        is_rate_limited=is_rate_limited,
+                        limit_seconds=limit_seconds,
+                        limited_models=limited_models,
+                        default_held=default_held,
+                        execution_status=execution_status,
+                        execution_note=execution_note,
+                    )
+                )
         elif probe.state == "unchecked":
             # A remote endpoint is never probed; say so instead of "ok".
             status = "unchecked"
@@ -1105,9 +1212,13 @@ def doctor(
             row["detail"] = f"{row['detail']} — live {mode} probe failed: {reason}"
             warnings.append(f"Instrument {profile.name} failed its live {mode} probe ({reason})")
             live_failures.append(
-                f"{profile.name}: live {mode} probe failed ({reason}). "
-                "Correct this CLI's credentials or model/provider configuration for the "
-                f"reported failure, then verify with `mzt instruments check {profile.name} --live`."
+                _live_failure_remedy(
+                    profile.name,
+                    mode,
+                    reason,
+                    row["rate_limit_seconds_remaining"],
+                    row["rate_limited"],
+                )
             )
         if ready_count and live_ready == 0:
             errors.append(
@@ -1119,10 +1230,15 @@ def doctor(
     # is runnable now. Zero runnable instruments is an error, not a warning —
     # `doctor` used to say "ready" on a fresh install with none (GH #447).
     if ready_count == 0:
-        errors.append(
-            "No runnable agent instrument is available. Install and authenticate an agent CLI: "
-            "`npm install -g @openai/codex`, then `codex login`."
-        )
+        if unrunnable:
+            # Agents are installed but held or unsupported: installing or logging
+            # in again would not change that, so name what does.
+            errors.append("No runnable agent instrument: " + " ".join(unrunnable))
+        else:
+            errors.append(
+                "No runnable agent instrument is available. Install and authenticate an "
+                "agent CLI: `npm install -g @openai/codex`, then `codex login`."
+            )
 
     # --- Safety checks ---
     safety_warnings: list[str] = []

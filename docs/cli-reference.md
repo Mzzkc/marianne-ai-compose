@@ -1219,7 +1219,11 @@ Validates that your environment is ready to run Marianne scores. Checks Python v
 
 `mzt doctor` exits **1** when it reports “Marianne is not ready” (one or more
 errors), and **0** when ready, including warnings alone. Each error includes a
-clearing command or step. `--json` uses the same exit code and adds `ready`
+clearing command or step chosen from the cause: a missing CLI names its install
+and login; an agent held by a rate limit, or whose live probe reports
+`RATE_LIMITED`, says it is rate-limited, when the hold ends if known, and that
+`mzt clear-rate-limits -i <instrument>` (or `-i <instrument>:<model>`) clears a
+stale hold; a rejected login says to log in again. `--json` uses the same exit code and adds `ready`
 (boolean) and `errors` (remedy-bearing strings) alongside `errors_count`;
 `ready` is true exactly when `errors_count` is zero. `--clean` still asks for
 confirmation before deleting storage findings; cleanup does not clear unrelated

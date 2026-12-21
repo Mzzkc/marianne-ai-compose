@@ -92,7 +92,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and includes `ready` and `errors` in JSON. The planned, unbuilt `mzt compose`
   exits 1 and moves from Getting Started to Planned. Its help points to the
   plugin composing skill, the shipped lovable-generator and design-to-orchestra
-  examples, and `mzt compile` for agent configs.
+  examples, and `mzt compile` for agent configs. Each doctor error names the
+  step that clears its own cause: an installed agent held by a rate limit, or
+  whose `--live` probe reports `RATE_LIMITED`, is told it is rate-limited, when
+  the hold ends if known, and that `mzt clear-rate-limits -i <instrument>` or
+  `-i <instrument>:<model>` clears a stale hold, not to install or log in; a
+  rejected login says to log in again; a missing CLI says to install it.
 
 - **A legacy zone abbreviation in a reset message is read on hosts that
   lack the name (GH #608).** `EST`, `MST`, `HST`, `CET`, `MET`, `EET` and
