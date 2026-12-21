@@ -17,7 +17,11 @@ The rule these tests pin:
 - the hit's own sheet still waits, whatever the hit did to the block;
 - a wait that is missing, not finite or not positive is unknown, and an
   unknown wait is 60 seconds; a wait beyond the 24 hour cap is the cap;
-- the baton and the daemon's mirror hold the same block for the same hits.
+- the baton and the daemon's mirror hold the same block for the same hits;
+- a timer answers for the block it was scheduled for and no other: clearing a
+  hold cancels its timer, and an expiry that was already on its way when the
+  block was extended, or cleared and started again, does not end the new one;
+- a block whose time has run out is over, whether or not its timer has fired.
 """
 
 from __future__ import annotations
@@ -30,7 +34,7 @@ import pytest
 from marianne.core.constants import RESET_TIME_MAXIMUM_WAIT_SECONDS
 from marianne.daemon.baton.core import BatonCore
 from marianne.daemon.baton.dispatch import dispatch_ready
-from marianne.daemon.baton.events import RateLimitHit, SheetAttemptResult
+from marianne.daemon.baton.events import RateLimitExpired, RateLimitHit, SheetAttemptResult
 from marianne.daemon.baton.state import BatonSheetStatus, SheetExecutionState
 from marianne.daemon.rate_coordinator import RateLimitCoordinator
 
@@ -269,3 +273,147 @@ async def test_baton_and_mirror_agree_on_the_block(
     limited, mirror_remaining = await mirror.is_rate_limited(HARNESS, model)
     assert limited is True
     assert _remaining(baton, model) == pytest.approx(mirror_remaining, abs=2.0)
+
+
+# ---------------------------------------------------------------------------
+# A timer answers for the block it was scheduled for
+# ---------------------------------------------------------------------------
+
+
+def _held_sheets(model: str | None = MODEL_A) -> tuple[BatonCore, _Timer, SheetExecutionState]:
+    timer = _Timer()
+    sheet = _sheet(1, model)
+    baton = _baton({1: sheet}, timer)
+    sheet.status = BatonSheetStatus.DISPATCHED
+    return baton, timer, sheet
+
+
+def test_clearing_an_instrument_cancels_every_timer_on_it() -> None:
+    baton, timer, _sheet1 = _held_sheets()
+    baton._handle_rate_limit_hit(_hit(MODEL_A, DAY))
+    baton._handle_rate_limit_hit(_hit(MODEL_B, 600.0))
+    baton._handle_rate_limit_hit(_hit(None, 60.0))
+
+    assert baton.clear_instrument_rate_limit(HARNESS) == 1
+
+    assert timer.live() == []
+    assert baton._rate_limit_timers == {}
+
+
+def test_clearing_one_route_cancels_that_routes_timer_alone() -> None:
+    baton, timer, _sheet1 = _held_sheets()
+    baton._handle_rate_limit_hit(_hit(MODEL_A, DAY))
+    baton._handle_rate_limit_hit(_hit(MODEL_B, 600.0))
+
+    assert baton.clear_instrument_rate_limit(f"{HARNESS}:{MODEL_A}") == 1
+
+    assert [(delay, event.model) for delay, event in timer.live()] == [(600.0, MODEL_B)]
+    assert list(baton._rate_limit_timers) == [(HARNESS, MODEL_B)]
+
+
+def test_clearing_everything_cancels_every_timer() -> None:
+    baton, timer, _sheet1 = _held_sheets()
+    baton._handle_rate_limit_hit(_hit(MODEL_A, DAY))
+    baton._handle_rate_limit_hit(_hit(None, 600.0))
+
+    baton.clear_instrument_rate_limit(None)
+
+    assert timer.live() == []
+    assert baton._rate_limit_timers == {}
+
+
+def test_an_expiry_on_its_way_does_not_end_a_block_that_was_extended() -> None:
+    """The timer wheel puts the expiry in the inbox before the baton reads it."""
+    baton, timer, sheet = _held_sheets()
+    baton._handle_rate_limit_hit(_hit(MODEL_A, 60.0))
+    on_its_way = timer.scheduled[0][1]
+    baton._handle_rate_limit_hit(_hit(MODEL_A, DAY))
+
+    baton._handle_rate_limit_expired(on_its_way)
+
+    assert _remaining(baton, MODEL_A) > DAY - 5.0
+    assert sheet.status is BatonSheetStatus.WAITING
+    assert [delay for delay, _event in timer.live()] == [DAY]
+    assert list(baton._rate_limit_timers) == [(HARNESS, MODEL_A)]
+
+
+@pytest.mark.parametrize("model", [MODEL_A, None], ids=["one-model", "whole-instrument"])
+def test_an_expiry_on_its_way_does_not_end_a_block_started_after_a_clear(
+    model: str | None,
+) -> None:
+    baton, timer, sheet = _held_sheets()
+    baton._handle_rate_limit_hit(_hit(model, 60.0))
+    on_its_way = timer.scheduled[0][1]
+    baton.clear_instrument_rate_limit(HARNESS)
+    sheet.status = BatonSheetStatus.DISPATCHED
+    baton._handle_rate_limit_hit(_hit(model, DAY))
+
+    baton._handle_rate_limit_expired(on_its_way)
+
+    assert _remaining(baton, model) > DAY - 5.0
+    assert sheet.status is BatonSheetStatus.WAITING
+    assert [delay for delay, _event in timer.live()] == [DAY]
+
+
+def test_the_expiry_of_the_block_in_force_ends_it() -> None:
+    baton, timer, sheet = _held_sheets()
+    baton._handle_rate_limit_hit(_hit(MODEL_A, 600.0))
+    baton._handle_rate_limit_hit(_hit(MODEL_A, 60.0))  # kept: the 600 s block stands
+
+    baton._handle_rate_limit_expired(timer.live()[0][1])
+
+    assert baton.route_hold_expires_at(HARNESS, MODEL_A) is None
+    assert sheet.status is BatonSheetStatus.PENDING
+    assert baton._rate_limit_timers == {}
+
+
+def test_an_expiry_that_names_no_block_ends_the_hold() -> None:
+    """An expiry built by hand, as an operator tool or an older caller builds it."""
+    baton, _timer, sheet = _held_sheets()
+    baton._handle_rate_limit_hit(_hit(MODEL_A, DAY))
+
+    baton._handle_rate_limit_expired(RateLimitExpired(instrument=HARNESS, model=MODEL_A))
+
+    assert baton.route_hold_expires_at(HARNESS, MODEL_A) is None
+    assert sheet.status is BatonSheetStatus.PENDING
+
+
+def test_a_stale_expiry_leaves_a_held_route_with_a_timer() -> None:
+    """Refusing a stale expiry must never leave a block nothing will end."""
+    baton, timer, _sheet1 = _held_sheets()
+    baton._handle_rate_limit_hit(_hit(MODEL_A, 60.0))
+    on_its_way = timer.scheduled[0][1]
+    baton._handle_rate_limit_hit(_hit(MODEL_A, DAY))
+    baton._rate_limit_timers.clear()
+
+    baton._handle_rate_limit_expired(on_its_way)
+
+    delay, event = timer.scheduled[-1]
+    assert (event.instrument, event.model) == (HARNESS, MODEL_A)
+    assert DAY - 5.0 < delay <= DAY
+    assert list(baton._rate_limit_timers) == [(HARNESS, MODEL_A)]
+
+
+class _Clock:
+    def __init__(self, now: float) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.mark.parametrize(("asked", "armed"), [(0.0, 0.0), (30.0, 30.0)])
+def test_a_block_whose_time_has_run_out_is_over_though_its_timer_has_not_fired(
+    monkeypatch: pytest.MonkeyPatch, asked: float, armed: float
+) -> None:
+    clock = _Clock(1000.0)
+    monkeypatch.setattr("marianne.daemon.baton.core.time.monotonic", clock)
+    baton, timer, _sheet1 = _held_sheets()
+    baton._handle_rate_limit_hit(_hit(MODEL_A, 100.0))
+    clock.now = 1100.0
+
+    baton._handle_rate_limit_hit(_hit(MODEL_A, asked))
+
+    assert timer.cancelled == [0], "the finished block's timer is replaced"
+    assert [delay for delay, _event in timer.live()] == [armed]
+    assert baton.route_hold_expires_at(HARNESS, MODEL_A) == 1100.0 + armed

@@ -247,10 +247,18 @@ class RateLimitExpired:
 
     ``model`` names the one model whose hold ended; None ends the
     instrument-wide hold (GH #640).
+
+    ``expires_at`` is the monotonic expiry of the block this timer was
+    scheduled for. The timer wheel puts the event in the inbox before the
+    baton reads it, so the block can be extended, or cleared and started
+    again, while the event is on its way; the baton ends a hold only for the
+    block the event names. None (an event built by hand) ends whatever hold
+    the route has.
     """
 
     instrument: str
     model: str | None = None
+    expires_at: float | None = None
     timestamp: float = field(default_factory=time.time)
 
 

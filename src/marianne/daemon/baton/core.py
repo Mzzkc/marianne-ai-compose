@@ -696,6 +696,7 @@ class BatonCore:
             # None → clear all instruments
             targets = list(self._instruments.values())
         for inst in targets:
+            self._cancel_rate_limit_timers(inst.name)
             if inst.rate_limited or inst.model_holds:
                 inst.rate_limited = False
                 inst.rate_limit_expires_at = None
@@ -718,6 +719,22 @@ class BatonCore:
             self._release_stranded_waiting_sheets()
         return cleared
 
+    def _cancel_rate_limit_timers(self, instrument: str, model: str | None = None) -> None:
+        """Cancel the expiry timers of holds an operator has just cleared.
+
+        Every timer on ``instrument``, or with ``model`` that one model's. A
+        timer left behind would fire into whatever block the route holds next.
+        """
+        # getattr guards against __new__-constructed instances in tests.
+        timers = getattr(self, "_rate_limit_timers", None)
+        if not timers:
+            return
+        timer = getattr(self, "_timer", None)
+        for key in [k for k in timers if k[0] == instrument and model in (None, k[1])]:
+            handle = timers.pop(key)
+            if timer is not None:
+                timer.cancel(handle)
+
     def _clear_route_hold(self, route: str) -> int:
         """Clear the hold on one model, named ``instrument:model``. Returns 0 or 1.
 
@@ -730,6 +747,7 @@ class BatonCore:
             if inst is None or model not in inst.model_holds:
                 continue
             del inst.model_holds[model]
+            self._cancel_rate_limit_timers(inst.name, model)
             for job in self._jobs.values():
                 for sheet in job.sheets.values():
                     if (
@@ -2749,7 +2767,8 @@ class BatonCore:
                 held = inst.rate_limit_expires_at if inst.rate_limited else None
             else:
                 held = inst.model_holds.get(event.model)
-            if held is not None and held >= expires_at:
+            # A block whose time has run out is over, fired timer or not.
+            if held is not None and held > now and held >= expires_at:
                 extended = False
                 expires_at = held
             elif not event.model:
@@ -2776,7 +2795,9 @@ class BatonCore:
 
                 delay = wait_seconds if extended else max(0.0, expires_at - now)
                 expiry_event = RateLimitExpired(
-                    instrument=event.instrument, model=event.model or None
+                    instrument=event.instrument,
+                    model=event.model or None,
+                    expires_at=expires_at if inst is not None else None,
                 )
                 handle = self._timer.schedule(delay, expiry_event)
                 timers[timer_key] = handle
@@ -2844,8 +2865,41 @@ class BatonCore:
         else that model's (GH #640). Waiting sheets on the instrument return to
         pending unless another hold still covers their route.
         """
-        # Clear the hold this timer was for
         inst = self._instruments.get(event.instrument)
+        # getattr guards against __new__-constructed instances in tests
+        # that bypass __init__ and don't set _rate_limit_timers.
+        timers = getattr(self, "_rate_limit_timers", None)
+        timer_key = (event.instrument, event.model or None)
+        if inst is not None and event.expires_at is not None:
+            if not event.model:
+                held = inst.rate_limit_expires_at if inst.rate_limited else None
+            else:
+                held = inst.model_holds.get(event.model)
+            if held is not None and held != event.expires_at:
+                # The block this timer was for is gone: extended, or cleared
+                # and started again, while the event was on its way. The
+                # block in force has its own timer; if that is missing, give
+                # it one, so that refusing this event strands nothing.
+                if (
+                    self._timer is not None
+                    and timers is not None
+                    and timer_key not in timers
+                ):
+                    timers[timer_key] = self._timer.schedule(
+                        max(0.0, held - time.monotonic()),
+                        RateLimitExpired(
+                            instrument=event.instrument,
+                            model=event.model or None,
+                            expires_at=held,
+                        ),
+                    )
+                _logger.info(
+                    "baton.rate_limit.stale_expiry_ignored",
+                    extra={"instrument": event.instrument, "model": event.model},
+                )
+                return
+
+        # Clear the hold this timer was for
         if inst is not None:
             if not event.model:
                 inst.rate_limited = False
@@ -2854,11 +2908,8 @@ class BatonCore:
                 inst.model_holds.pop(event.model, None)
 
         # Clean up timer handle — timer already fired.
-        # getattr guards against __new__-constructed instances in tests
-        # that bypass __init__ and don't set _rate_limit_timers.
-        timers = getattr(self, "_rate_limit_timers", None)
         if timers is not None:
-            timers.pop((event.instrument, event.model or None), None)
+            timers.pop(timer_key, None)
 
         # Move waiting sheets back to pending, except those another hold on
         # the instrument still covers: the instrument-wide one, or the hold on
