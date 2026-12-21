@@ -425,9 +425,17 @@ class TestTranscriptTruncation398:
     (None, "please continue with the original task"),
 ])
 async def test_backend_model_nudge_reaches_live_agent(
-    tmux: TmuxControl, tmp_path: Path, model_output: str | None, expected: str,
+    tmux: TmuxControl, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    model_output: str | None, expected: str,
 ) -> None:
     from unittest.mock import AsyncMock, MagicMock
+
+    # The backend writes the session transcript and supervisor report to the
+    # operator's real ~/.marianne/interactive-logs under a name fixed by the
+    # job id; since GH #645 each run also rotates the earlier file aside, so a
+    # test must never use the real directory.
+    from marianne.execution.instruments.interactive import backend as backend_module
+    monkeypatch.setattr(backend_module, "_TRANSCRIPT_DIR", tmp_path / "interactive-logs")
 
     from marianne.core.config.instruments import CliCommand, CliProfile, InstrumentProfile
     from marianne.execution.base import ExecutionResult
