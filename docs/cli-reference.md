@@ -361,15 +361,14 @@ Usage: mzt status [OPTIONS] [SCORE_ID]
 | `--json` | `-j` | false | Output as JSON for machine parsing |
 | `--watch` | `-W` | false | Continuously monitor status with live updates |
 | `--interval` | `-i` | 5 | Refresh interval in seconds for `--watch` mode |
-| `--workspace` | `-w` | | *(hidden)* Debug override: bypass conductor and read job state from filesystem |
 
-> **Note:** `mzt status` routes through the conductor by default. The `--workspace` flag is a hidden debug override for direct filesystem access when the conductor is unavailable.
+> **Note:** `mzt status` asks the conductor. With the conductor not running it answers from the conductor's own job registry, read-only, and says so: `Conductor not running. Showing the last recorded state from the conductor's registry.` (`mzt status --json` adds `"conductor": "not_running"` and a `data` note.) That is the state the conductor last recorded, not a live one; no workspace file is read. `--watch` follows a live score and needs the conductor. A conductor that is alive but not answering is reported busy and is never read around. A score the registry does not hold is "not found". `mzt status` takes no workspace option: passing `--workspace` or `-w` exits with `--workspace was removed; mzt status needs no workspace.`
 
 #### Overview Mode (No Arguments)
 
 When called without a score ID, shows a conductor overview:
 
-- **Conductor status** — whether the conductor is running and its uptime
+- **Conductor status** — whether the conductor is running and its uptime (with it not running: `NOT RUNNING`, and the scores below are the last recorded state from its registry)
 - **Active scores** — all running, queued, and paused scores with elapsed time
 - **Recent scores** — the 5 most recently completed or failed scores
 
@@ -534,7 +533,7 @@ By default shows active score runs (queued, running, paused). Use `--all` to inc
 | `--limit` | `-l` | 20 | Maximum number of terminal (completed/failed/cancelled) score runs to display. Live runs (queued, running, paused) are always all shown; the footer names how many older terminal runs were hidden |
 | `--json` | | false | Output as JSON array for machine parsing |
 
-`mzt list` takes no workspace option. Passing `--workspace` or `-w` exits with `--workspace was removed; mzt list needs no workspace.`; `mzt dashboard` answers the same way.
+`mzt list` takes no workspace option. Passing `--workspace` or `-w` exits with `--workspace was removed; mzt list needs no workspace.`; `mzt dashboard`, `mzt status`, `mzt errors` and `mzt history` answer the same way.
 
 #### Examples
 
@@ -1110,8 +1109,9 @@ Displays errors grouped by sheet, with color-coding by error type:
 | `--type` | `-t` | | Filter by error type: `transient`, `rate_limit`, or `permanent` |
 | `--code` | `-c` | | Filter by error code (e.g., `E001`, `E101`) |
 | `--verbose` | `-V` | false | Show full stdout/stderr tails for each error |
-| `--workspace` | `-w` | | *(hidden)* Debug override: bypass conductor for error retrieval |
 | `--json` | `-j` | false | Output errors as JSON |
+
+With the conductor not running, `mzt errors` reads the errors the conductor last recorded from its registry, read-only, and says `Conductor not running. Showing the last recorded state from the conductor's registry.` (`--json` adds `"conductor": "not_running"`). It takes no workspace option: `--workspace` and `-w` exit with `--workspace was removed; mzt errors needs no workspace.`
 
 #### Examples
 
@@ -1316,8 +1316,9 @@ One row per attempt, newest first: sheet, attempt, instrument and model, outcome
 |--------|-------|---------|-------------|
 | `--sheet` | `-b` | | Filter by specific sheet number |
 | `--limit` | `-n` | 50 | Maximum number of records to show |
-| `--workspace` | `-w` | | *(hidden)* Debug override: read the registry directly when the conductor is down |
 | `--json` | `-j` | false | Output history as JSON |
+
+With the conductor not running, `mzt history` reads the attempts the conductor last recorded from its registry, read-only, and says `Conductor not running. Showing the last recorded state from the conductor's registry.` (`--json` adds `"conductor": "not_running"`). It takes no workspace option: `--workspace` and `-w` exit with `--workspace was removed; mzt history needs no workspace.`
 
 #### Examples
 

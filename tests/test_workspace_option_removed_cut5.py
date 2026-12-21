@@ -1,7 +1,8 @@
 """CUT5: the dead ``--workspace`` option is gone from the commands that ignored it.
 
-``--workspace`` was deprecated twice and never removed. On ``list`` and
-``dashboard`` the path never changed what the command read or printed, so the
+``--workspace`` was deprecated twice and never removed. On ``list``, ``status``,
+``errors``, ``history`` and ``dashboard`` the path never changed what the
+command read or printed (state comes from the conductor's registry, #50), so the
 option is removed there. The commands that still do real work with the path
 keep it. A user who still passes it gets one message that says it was removed
 and that the command needs no workspace, never a silent acceptance and never a
@@ -25,18 +26,14 @@ runner = CliRunner()
 # command words -> argv up to the option under test
 _REMOVED = {
     "list": ["list"],
+    "status": ["status", "some-job"],
+    "errors": ["errors", "some-job"],
+    "history": ["history", "some-job"],
     "dashboard": ["dashboard"],
 }
 
-# The commands that still act on the option. run, logs, diagnose, remediate,
-# verdict, compile and mcp use the path for real work. status, errors and
-# history do not read the path, but passing the option is today the only switch
-# that lets them answer from the registry when no conductor runs; they are
-# handled with that read, not here.
-_KEPT = {
-    "run", "logs", "diagnose", "remediate", "verdict", "compile", "mcp",
-    "status", "errors", "history",
-}
+# The commands that still use the path for real work.
+_KEPT = {"run", "logs", "diagnose", "remediate", "verdict", "compile", "mcp"}
 
 
 @pytest.fixture(autouse=True)

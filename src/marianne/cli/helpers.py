@@ -94,6 +94,16 @@ def removed_workspace_option(command: str) -> Any:
     )
 
 
+def conductor_absent() -> bool:
+    """Whether the conductor is proven absent, by the same two proofs as the error text.
+
+    The socket is missing, or it exists but no live PID is held (GH #455). A
+    live PID with a silent socket is a busy conductor, never an absent one, and
+    nothing reads around it.
+    """
+    return not conductor_socket_present() or live_conductor_pid() is None
+
+
 BUSY_HINTS = [
     "Do not start or restart it: wait for host I/O pressure to clear "
     "(cat /proc/pressure/io) and retry a read-only command.",
@@ -394,6 +404,176 @@ def _offline_registry_db_path() -> Path:
     if is_clone_active():
         return active_registry_db_path()
     return DAEMON_STATE_DB_PATH.expanduser()
+
+
+RECORDED_NOTE = (
+    "Conductor not running. Showing the last recorded state from the "
+    "conductor's registry."
+)
+"""Said whenever a read is answered from the registry because no conductor runs."""
+
+RECORDED_CONDUCTOR = "not_running"
+RECORDED_DATA = "last recorded state from the conductor's registry"
+RECORDED_JSON_KEYS: dict[str, str] = {"conductor": RECORDED_CONDUCTOR, "data": RECORDED_DATA}
+"""Added to machine output of a read answered from the registry."""
+
+
+class RegistryUnavailable(RuntimeError):
+    """The conductor's registry file cannot be read."""
+
+    def __init__(self, message: str, *, missing: bool = False) -> None:
+        super().__init__(message)
+        self.missing = missing
+
+
+@dataclass(frozen=True)
+class RecordedJob:
+    """One job as the conductor last recorded it.
+
+    ``data`` has the shape the conductor's ``job.status`` answers with: the
+    checkpoint (status taken from the registry row, which is authoritative) or,
+    for a score that never wrote a checkpoint, the registry row itself.
+    ``has_checkpoint`` says which.
+    """
+
+    data: dict[str, Any]
+    has_checkpoint: bool
+
+
+def _row_as_wire_dict(record: Any) -> dict[str, Any]:
+    """A registry row as the conductor sends it: the status is its plain word.
+
+    ``JobRecord.to_dict`` carries a ``DaemonJobStatus`` member; the conductor's
+    JSON round-trip turns it into ``"failed"``, and every consumer of ``job.list``
+    and ``job.status`` compares that word.
+    """
+    row: dict[str, Any] = record.to_dict()
+    row["status"] = record.status.value
+    return row
+
+
+async def _open_registry_read_only() -> Any:
+    """Open the conductor's registry for reading; never create, migrate or write it."""
+    from marianne.daemon.registry import JobRegistry
+
+    db_path = _offline_registry_db_path()
+    if not db_path.is_file():
+        raise RegistryUnavailable(f"no registry at {db_path}", missing=True)
+    registry = JobRegistry(db_path, read_only=True)
+    try:
+        await registry.open()
+    except Exception as exc:  # noqa: BLE001 — reported to the user as the reason the read failed
+        raise RegistryUnavailable(f"cannot read the registry at {db_path}: {exc}") from exc
+    return registry
+
+
+async def read_recorded_job(job_id: str) -> RecordedJob | None:
+    """Read one job from the conductor's registry, read-only. ``None``: no such job."""
+    import json
+
+    from marianne.daemon.manager import _normalize_cancelled_checkpoint_status
+
+    registry = await _open_registry_read_only()
+    try:
+        record = await registry.get_job(job_id)
+        if record is None:
+            return None
+        checkpoint_json = await registry.load_checkpoint(job_id)
+    except Exception as exc:  # noqa: BLE001 — reported to the user as the reason the read failed
+        raise RegistryUnavailable(f"cannot read job {job_id} from the registry: {exc}") from exc
+    finally:
+        await registry.close()
+
+    if checkpoint_json is None:
+        return RecordedJob(_row_as_wire_dict(record), has_checkpoint=False)
+    data: dict[str, Any] = json.loads(checkpoint_json)
+    if record.status.is_terminal:
+        # The conductor records a finish in the registry row, and the last
+        # checkpoint can predate it (a cancel, a failure on restart). A
+        # terminal row outranks the checkpoint, as it does in the conductor's
+        # own answer; a non-terminal one is not a checkpoint status word
+        # ("queued"), so the checkpoint's stands.
+        data["status"] = record.status.value
+    return RecordedJob(_normalize_cancelled_checkpoint_status(data), has_checkpoint=True)
+
+
+async def read_recorded_jobs(limit: int = 50) -> list[dict[str, Any]]:
+    """The registry's job rows, newest first, read-only."""
+    registry = await _open_registry_read_only()
+    try:
+        return [_row_as_wire_dict(r) for r in await registry.list_jobs(limit=limit)]
+    except Exception as exc:  # noqa: BLE001 — reported to the user as the reason the read failed
+        raise RegistryUnavailable(f"cannot list the registry: {exc}") from exc
+    finally:
+        await registry.close()
+
+
+def report_registry_unavailable(exc: RegistryUnavailable, *, json_output: bool) -> NoReturn:
+    """No conductor and no readable registry: say both."""
+    from marianne.daemon.exceptions import DaemonNotRunningError
+
+    from .output import output_error
+
+    if exc.missing:
+        # No registry file at all: nothing was ever recorded here.
+        report_daemon_route_error(DaemonNotRunningError(), json_output=json_output)
+    output_error(
+        f"Conductor not running, and its registry cannot be read: {exc}",
+        hints=["Start it with: mzt start"],
+        json_output=json_output,
+        conductor=RECORDED_CONDUCTOR,
+        data=RECORDED_DATA,
+    )
+    raise typer.Exit(1)
+
+
+async def recorded_job_or_exit(job_id: str, *, json_output: bool) -> RecordedJob:
+    """The recorded job, for a read made while no conductor runs; exits on every other case.
+
+    A conductor that is busy (live PID, silent socket) is reported busy and is
+    not read around. A registry that is missing or unreadable is reported with
+    the conductor's absence. A job the registry lacks is not found.
+    """
+    from marianne.daemon.exceptions import DaemonNotRunningError
+
+    from .output import output_error
+
+    if not conductor_absent():
+        report_daemon_route_error(DaemonNotRunningError(), json_output=json_output)
+    try:
+        found = await read_recorded_job(job_id)
+    except RegistryUnavailable as exc:
+        if not exc.missing:
+            report_registry_unavailable(exc, json_output=json_output)
+        # No registry file: the conductor has never recorded anything here, so
+        # the score is not known, and the conductor is not running.
+        output_error(
+            f"{ErrorMessages.JOB_NOT_FOUND}: {job_id}",
+            hints=[
+                "Marianne conductor is not running, and no registry of past "
+                "runs exists yet.",
+                "Start it with: mzt start",
+            ],
+            json_output=json_output,
+            running_state="absent",
+            conductor=RECORDED_CONDUCTOR,
+            data=RECORDED_DATA,
+        )
+        raise typer.Exit(1) from None
+    if found is None:
+        output_error(
+            f"{ErrorMessages.JOB_NOT_FOUND}: {job_id}",
+            hints=[
+                "Marianne conductor is not running; only its last recorded state "
+                "was searched.",
+                "Run 'mzt list' to see available scores.",
+            ],
+            json_output=json_output,
+            conductor=RECORDED_CONDUCTOR,
+            data=RECORDED_DATA,
+        )
+        raise typer.Exit(1)
+    return found
 
 
 async def _find_job_state_fs(

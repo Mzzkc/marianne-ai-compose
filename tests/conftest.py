@@ -123,15 +123,26 @@ def _no_host_claude_settings_in_doctor(
 
 
 @pytest.fixture(autouse=True)
-def _no_host_conductor_evidence(monkeypatch: pytest.MonkeyPatch) -> None:
+def _no_host_conductor_evidence(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
     """The developer's live conductor (its PID file and socket) must not turn a
     test's simulated "not running" into "busy" (GH #455). Tests of the busy
     verdict override these two names themselves.
+
+    Nor may a test read the developer's own registry: with no conductor the CLI
+    answers from the registry file, so the default points at a file that does
+    not exist. A test that wants a registry sets ``DAEMON_STATE_DB_PATH`` itself.
     """
     import marianne.cli.helpers as helpers
 
     monkeypatch.setattr(helpers, "live_conductor_pid", lambda: None)
     monkeypatch.setattr(helpers, "conductor_socket_present", lambda: False)
+    monkeypatch.setattr(
+        helpers,
+        "DAEMON_STATE_DB_PATH",
+        tmp_path_factory.mktemp("no-registry") / "daemon-state.db",
+    )
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:

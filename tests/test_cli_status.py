@@ -52,7 +52,7 @@ async def test_status_json_has_exact_additive_schedule_object(
 
     # Machine JSON bypasses Rich (issue #495): it is written directly to
     # sys.stdout, so capture stdout rather than the Rich console.
-    await _status_job("recurring-job", True, None)
+    await _status_job("recurring-job", True)
 
     rendered = json.loads(capsys.readouterr().out)
     assert rendered["schedule"] == _schedule_payload()
@@ -77,7 +77,7 @@ async def test_unscheduled_status_json_snapshot_has_no_schedule_key(
     )
 
     # Machine JSON bypasses Rich (issue #495): capture stdout.
-    await _status_job("recurring-job", True, None)
+    await _status_job("recurring-job", True)
 
     assert "schedule" not in json.loads(capsys.readouterr().out)
 
@@ -96,7 +96,7 @@ async def test_recurring_rich_status_shows_local_due_pause_and_last_drop(
     local_due = datetime.fromtimestamp(schedule["next_due_at"]).astimezone()
 
     with console.capture() as capture:
-        await _status_job("recurring-job", False, None)
+        await _status_job("recurring-job", False)
 
     rendered = capture.get()
     assert "[recurring]" in rendered
@@ -154,7 +154,7 @@ async def test_meta_fallback_json_strips_private_schedule_extras(
     )
 
     # Machine JSON bypasses Rich (issue #495): capture stdout.
-    await _status_job("recurring-job", True, None)
+    await _status_job("recurring-job", True)
 
     out = capsys.readouterr().out
     rendered = json.loads(out)
@@ -181,7 +181,7 @@ async def test_meta_fallback_omits_malformed_schedule_with_diagnostic(
     )
 
     with console.capture() as capture:
-        await _status_job("recurring-job", False, None)
+        await _status_job("recurring-job", False)
 
     rendered = capture.get()
     assert "recurring-job" in rendered
@@ -220,7 +220,7 @@ async def test_disabled_registry_data_diagnostic_is_visible_without_a_fake_due(
         AsyncMock(return_value=(True, payload)),
     )
 
-    await _status_job("damaged-recurring-job", json_output, None)
+    await _status_job("damaged-recurring-job", json_output)
 
     rendered = capsys.readouterr().out
     if json_output:
@@ -266,7 +266,7 @@ async def test_meta_fallback_omits_unrenderable_schedule_due_time(
         AsyncMock(return_value=(True, payload)),
     )
 
-    await _status_job("recurring-job", json_output, None)
+    await _status_job("recurring-job", json_output)
 
     rendered = capsys.readouterr().out
     if json_output:

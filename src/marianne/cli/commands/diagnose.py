@@ -56,8 +56,12 @@ from marianne.core.prompt_receipt import PromptReceipt
 from marianne.daemon.clone import active_registry_db_path
 
 from ..helpers import (
+    RECORDED_JSON_KEYS,
+    RECORDED_NOTE,
     configure_global_logging,
     is_quiet,
+    recorded_job_or_exit,
+    removed_workspace_option,
     report_daemon_route_error,
     require_conductor,
 )
@@ -569,13 +573,7 @@ def errors(
         "-V",
         help="Show full stdout/stderr tails for each error",
     ),
-    workspace: Path | None = typer.Option(
-        None,
-        "--workspace",
-        "-w",
-        help="Workspace directory to search for score state (debug override)",
-        hidden=True,
-    ),
+    _workspace: Path | None = removed_workspace_option("errors"),
     json_output: bool = typer.Option(
         False,
         "--json",
@@ -600,7 +598,7 @@ def errors(
     from ._shared import validate_job_id
 
     job_id = validate_job_id(job_id)
-    asyncio.run(_errors_job(job_id, sheet, error_type, error_code, verbose, workspace, json_output))
+    asyncio.run(_errors_job(job_id, sheet, error_type, error_code, verbose, json_output))
 
 
 async def _errors_job(
@@ -609,7 +607,6 @@ async def _errors_job(
     error_type_filter: str | None,
     error_code_filter: str | None,
     verbose: bool,
-    workspace: Path | None,
     json_output: bool,
 ) -> None:
     """Asynchronously display errors for a job."""
@@ -619,8 +616,7 @@ async def _errors_job(
     from marianne.daemon.detect import try_daemon_route
     from marianne.daemon.exceptions import DaemonError, JobSubmissionError
 
-    ws_str = str(workspace) if workspace else None
-    params = {"job_id": job_id, "workspace": ws_str}
+    params = {"job_id": job_id}
     try:
         routed, result = await try_daemon_route("job.errors", params)
     except JobSubmissionError as err:
@@ -636,17 +632,17 @@ async def _errors_job(
         report_daemon_route_error(err, json_output=json_output)
 
     found_job: CheckpointState | None = None
+    recorded = False
     if routed and result:
         state_data = result.get("state")
         if state_data:
             found_job = CheckpointState.model_validate(state_data)
-    elif not routed and workspace is not None:
-        # Fallback to filesystem with workspace override
-        from ..helpers import _find_job_state_direct
-        found_job, _ = await _find_job_state_direct(job_id, workspace, json_output=json_output)
     else:
-        require_conductor(routed, json_output=json_output)
-        return
+        # No conductor answered: with absence proven, read what it last recorded.
+        stored = await recorded_job_or_exit(job_id, json_output=json_output)
+        recorded = True
+        if stored.has_checkpoint:
+            found_job = CheckpointState.model_validate(stored.data)
 
     if found_job is None:
         output_error(
@@ -751,8 +747,13 @@ async def _errors_job(
                 for sheet_num, error in all_errors
             ],
         }
+        if recorded:
+            output.update(RECORDED_JSON_KEYS)
         output_json(output)
         return
+
+    if recorded:
+        console.print(f"[yellow]{RECORDED_NOTE}[/yellow]\n")
 
     # Display with Rich table
     if not all_errors:
@@ -1946,13 +1947,7 @@ def history(
         "-n",
         help="Maximum number of records to show",
     ),
-    workspace: Path | None = typer.Option(
-        None,
-        "--workspace",
-        "-w",
-        help="Workspace directory to search for score state (debug override)",
-        hidden=True,
-    ),
+    _workspace: Path | None = removed_workspace_option("history"),
     json_output: bool = typer.Option(
         False,
         "--json",
@@ -1976,14 +1971,13 @@ def history(
     from ._shared import validate_job_id
 
     job_id = validate_job_id(job_id)
-    asyncio.run(_history_job(job_id, sheet, limit, workspace, json_output))
+    asyncio.run(_history_job(job_id, sheet, limit, json_output))
 
 
 async def _history_job(
     job_id: str,
     sheet_filter: int | None,
     limit: int,
-    workspace: Path | None,
     json_output: bool,
 ) -> None:
     """Asynchronously display execution history for a job."""
@@ -1993,11 +1987,7 @@ async def _history_job(
     from marianne.daemon.detect import try_daemon_route
     from marianne.daemon.exceptions import DaemonError, JobSubmissionError
 
-    ws_str = str(workspace) if workspace else None
-    params = {
-        "job_id": job_id, "workspace": ws_str,
-        SHEET_NUM_KEY: sheet_filter, "limit": limit,
-    }
+    params = {"job_id": job_id, SHEET_NUM_KEY: sheet_filter, "limit": limit}
     try:
         routed, result = await try_daemon_route("job.history", params)
     except JobSubmissionError as err:
@@ -2013,21 +2003,19 @@ async def _history_job(
         report_daemon_route_error(err, json_output=json_output)
 
     records: list[dict[str, Any]] = []
+    recorded = False
     if routed and result:
         records = result.get("records", [])
-    elif not routed and workspace is not None:
-        # Conductor down: read the checkpoint from the registry directly.
+    else:
+        # No conductor answered: with absence proven, read what it last recorded.
         from marianne.core.checkpoint import execution_history_records
 
-        from ..helpers import _find_job_state_direct
-
-        state, _backend = await _find_job_state_direct(
-            job_id, workspace, json_output=json_output,
-        )
-        records = execution_history_records(state, sheet_filter, limit)
-    else:
-        require_conductor(routed, json_output=json_output)
-        return
+        stored = await recorded_job_or_exit(job_id, json_output=json_output)
+        recorded = True
+        if stored.has_checkpoint:
+            records = execution_history_records(
+                CheckpointState.model_validate(stored.data), sheet_filter, limit,
+            )
 
     # Output as JSON if requested
     if json_output:
@@ -2038,8 +2026,13 @@ async def _history_job(
         }
         if sheet_filter is not None:
             output["sheet_filter"] = sheet_filter
+        if recorded:
+            output.update(RECORDED_JSON_KEYS)
         output_json(output)
         return
+
+    if recorded:
+        console.print(f"[yellow]{RECORDED_NOTE}[/yellow]\n")
 
     # Display with Rich table
     if not records:

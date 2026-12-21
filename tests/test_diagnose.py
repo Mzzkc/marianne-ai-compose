@@ -631,7 +631,7 @@ class TestErrorsCommand:
         job = _make_job()
         _write_state(tmp_path, job)
 
-        result = runner.invoke(app, ["errors", "diag-test", "--workspace", str(tmp_path)])
+        result = runner.invoke(app, ["errors", "diag-test"])
         assert result.exit_code == 0
         assert "No errors found" in result.stdout
 
@@ -662,7 +662,7 @@ class TestErrorsCommand:
         job = _make_job(total_sheets=1, status=JobStatus.FAILED, sheets=sheets)
         _write_state(tmp_path, job)
 
-        result = runner.invoke(app, ["errors", "diag-test", "--workspace", str(tmp_path)])
+        result = runner.invoke(app, ["errors", "diag-test"])
         assert result.exit_code == 0
         assert "Timeout" in result.stdout or "E001" in result.stdout
 
@@ -686,7 +686,7 @@ class TestErrorsCommand:
         job = _make_job(total_sheets=1, status=JobStatus.FAILED, sheets=sheets)
         _write_state(tmp_path, job)
 
-        result = runner.invoke(app, ["errors", "diag-test", "--json", "--workspace", str(tmp_path)])
+        result = runner.invoke(app, ["errors", "diag-test", "--json"])
         assert result.exit_code == 0
         data = json.loads(result.stdout)
         assert data["total_errors"] == 1
@@ -733,8 +733,6 @@ class TestErrorsCommand:
                 "--sheet",
                 "1",
                 "--json",
-                "--workspace",
-                str(tmp_path),
             ],
         )
         assert result.exit_code == 0
@@ -777,8 +775,6 @@ class TestErrorsCommand:
                 "--type",
                 "rate_limit",
                 "--json",
-                "--workspace",
-                str(tmp_path),
             ],
         )
         assert result.exit_code == 0
@@ -800,7 +796,7 @@ class TestErrorsCommand:
         job = _make_job(total_sheets=1, status=JobStatus.FAILED, sheets=sheets)
         _write_state(tmp_path, job)
 
-        result = runner.invoke(app, ["errors", "diag-test", "--json", "--workspace", str(tmp_path)])
+        result = runner.invoke(app, ["errors", "diag-test", "--json"])
         assert result.exit_code == 0
         data = json.loads(result.stdout)
         assert data["total_errors"] == 1
@@ -810,7 +806,7 @@ class TestErrorsCommand:
         workspace = tmp_path / "empty"
         workspace.mkdir()
 
-        result = runner.invoke(app, ["errors", "no-job", "--workspace", str(workspace)])
+        result = runner.invoke(app, ["errors", "no-job"])
         assert result.exit_code == 1
         assert "Score not found" in result.stdout
 

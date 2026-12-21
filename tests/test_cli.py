@@ -415,7 +415,7 @@ class TestStatusCommand:
 
         _seed_registry(tmp_path, state)
 
-        result = runner.invoke(app, ["status", "test-job-status", "--workspace", str(tmp_path)])
+        result = runner.invoke(app, ["status", "test-job-status"])
         assert result.exit_code == 0
         assert "Test Job for Status" in result.stdout
         assert "test-job-status" in result.stdout
@@ -428,7 +428,7 @@ class TestStatusCommand:
         workspace = tmp_path / "empty_ws"
         workspace.mkdir()
 
-        result = runner.invoke(app, ["status", "nonexistent-job", "--workspace", str(workspace)])
+        result = runner.invoke(app, ["status", "nonexistent-job"])
         assert result.exit_code == 1
         assert "Score not found" in result.stdout
         assert "nonexistent-job" in result.stdout
@@ -456,7 +456,7 @@ class TestStatusCommand:
         _seed_registry(tmp_path, state)
 
         result = runner.invoke(
-            app, ["status", "json-test-job", "--json", "--workspace", str(tmp_path)]
+            app, ["status", "json-test-job", "--json"]
         )
         assert result.exit_code == 0
 
@@ -505,7 +505,7 @@ class TestStatusCommand:
         _seed_registry(tmp_path, state)
 
         result = runner.invoke(
-            app, ["status", "json-dispatch-wait", "--json", "--workspace", str(tmp_path)]
+            app, ["status", "json-dispatch-wait", "--json"]
         )
         assert result.exit_code == 0
 
@@ -525,7 +525,7 @@ class TestStatusCommand:
         workspace.mkdir()
 
         result = runner.invoke(
-            app, ["status", "missing-job", "--json", "--workspace", str(workspace)]
+            app, ["status", "missing-job", "--json"]
         )
         assert result.exit_code == 1
 
@@ -571,7 +571,7 @@ class TestStatusCommand:
 
         _seed_registry(tmp_path, state)
 
-        result = runner.invoke(app, ["status", "sheet-details-job", "--workspace", str(tmp_path)])
+        result = runner.invoke(app, ["status", "sheet-details-job"])
         assert result.exit_code == 0
         assert "Sheet Details" in result.stdout
         assert "Max retries exceeded" in result.stdout
@@ -1103,7 +1103,7 @@ class TestErrorsCommand:
         workspace = tmp_path / "empty_ws"
         workspace.mkdir()
 
-        result = runner.invoke(app, ["errors", "nonexistent-job", "--workspace", str(workspace)])
+        result = runner.invoke(app, ["errors", "nonexistent-job"])
         assert result.exit_code == 1
         assert "Score not found" in result.stdout
 
@@ -1141,7 +1141,7 @@ class TestErrorsCommand:
 
         _seed_registry(tmp_path, state)
 
-        result = runner.invoke(app, ["errors", "clean-job", "--workspace", str(tmp_path)])
+        result = runner.invoke(app, ["errors", "clean-job"])
         assert result.exit_code == 0
         assert "No errors found" in result.stdout
 
@@ -1182,7 +1182,7 @@ class TestErrorsCommand:
 
         _seed_registry(tmp_path, state)
 
-        result = runner.invoke(app, ["errors", "failed-job", "--workspace", str(tmp_path)])
+        result = runner.invoke(app, ["errors", "failed-job"])
         assert result.exit_code == 0
         assert "Errors for Score" in result.stdout
         assert "Max retries exceeded" in result.stdout or "validation" in result.stdout
@@ -1208,13 +1208,13 @@ class TestErrorsCommand:
         )
         _seed_registry(tmp_path, state)
 
-        result = runner.invoke(app, ["errors", "walled-job", "--workspace", str(tmp_path)])
+        result = runner.invoke(app, ["errors", "walled-job"])
         assert result.exit_code == 0
         assert "No errors found" not in result.stdout
         assert "wall limit" in result.stdout
 
         result = runner.invoke(
-            app, ["errors", "walled-job", "--workspace", str(tmp_path), "--json"]
+            app, ["errors", "walled-job", "--json"]
         )
         payload = json.loads(result.stdout)
         assert payload["total_errors"] == 1
@@ -1260,7 +1260,7 @@ class TestErrorsCommand:
 
         # Filter for sheet 3 only
         result = runner.invoke(
-            app, ["errors", "multi-fail-job", "--sheet", "3", "--workspace", str(tmp_path)]
+            app, ["errors", "multi-fail-job", "--sheet", "3"]
         )
         assert result.exit_code == 0
         # Should show sheet 3 error but not sheet 1
@@ -1297,7 +1297,7 @@ class TestErrorsCommand:
         _seed_registry(tmp_path, state)
 
         result = runner.invoke(
-            app, ["errors", "json-error-job", "--json", "--workspace", str(tmp_path)]
+            app, ["errors", "json-error-job", "--json"]
         )
         assert result.exit_code == 0
 
@@ -1340,7 +1340,7 @@ class TestErrorsCommand:
 
         # Filter for transient only
         result = runner.invoke(
-            app, ["errors", "mixed-errors-job", "--type", "transient", "--workspace", str(tmp_path)]
+            app, ["errors", "mixed-errors-job", "--type", "transient"]
         )
         assert result.exit_code == 0
         # Should show transient but not permanent
@@ -1614,7 +1614,7 @@ class TestEnhancedStatusCommand:
 
         _seed_registry(tmp_path, state)
 
-        result = runner.invoke(app, ["status", "status-errors", "--workspace", str(tmp_path)])
+        result = runner.invoke(app, ["status", "status-errors"])
         assert result.exit_code == 0
         assert "Recent Errors" in result.stdout
         assert "mzt errors" in result.stdout  # Hint to use errors command
@@ -1651,7 +1651,7 @@ class TestEnhancedStatusCommand:
 
         _seed_registry(tmp_path, state)
 
-        result = runner.invoke(app, ["status", "status-activity", "--workspace", str(tmp_path)])
+        result = runner.invoke(app, ["status", "status-activity"])
         assert result.exit_code == 0
         # Beautified output shows last activity in compact Stats section
         assert "Last activity" in result.stdout or "Stats" in result.stdout
@@ -1707,7 +1707,7 @@ class TestEnhancedStatusCommand:
 
         _seed_registry(tmp_path, state)
 
-        result = runner.invoke(app, ["status", "status-cb", "--workspace", str(tmp_path)])
+        result = runner.invoke(app, ["status", "status-cb"])
         assert result.exit_code == 0
         # Should show inferred circuit breaker state with consecutive failures
         assert "Circuit Breaker" in result.stdout
@@ -1746,7 +1746,7 @@ class TestEnhancedStatusCommand:
         _seed_registry(tmp_path, state)
 
         result = runner.invoke(
-            app, ["status", "status-json-new", "--json", "--workspace", str(tmp_path)]
+            app, ["status", "status-json-new", "--json"]
         )
         assert result.exit_code == 0
 

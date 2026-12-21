@@ -59,18 +59,19 @@ from marianne.daemon.exceptions import (
 from marianne.daemon.types import JobDeadlineStatus, ScheduleStatus
 
 from ..helpers import (
+    RECORDED_JSON_KEYS,
+    RECORDED_NOTE,
     ErrorMessages,
+    RegistryUnavailable,
+    conductor_absent,
     get_last_activity_time,
+    read_recorded_jobs,
+    recorded_job_or_exit,
     removed_workspace_option,
     report_daemon_access_denied,
     report_daemon_route_error,
+    report_registry_unavailable,
     require_conductor,
-)
-from ..helpers import (
-    _find_job_state_direct as require_job_state,
-)
-from ..helpers import (
-    _find_job_state_fs as find_job_state,
 )
 from ..output import (
     StatusColors,
@@ -207,18 +208,15 @@ def status(
         "-i",
         help="Refresh interval in seconds for --watch mode (default: 5)",
     ),
-    workspace: Path | None = typer.Option(
-        None,
-        "--workspace",
-        "-w",
-        help="Workspace directory to search for score state (debug override)",
-        hidden=True,
-    ),
+    _workspace: Path | None = removed_workspace_option("status"),
 ) -> None:
     """Show score status. Run with no arguments for an overview of all scores.
 
     With no arguments: shows conductor status and all active scores.
     With a score ID: shows detailed status for that specific score.
+
+    With the conductor not running, answers from the conductor's registry,
+    read-only, and says so: what it shows is the last recorded state.
 
     Examples:
         mzt status
@@ -234,9 +232,9 @@ def status(
 
     job_id = validate_job_id(job_id)
     if watch:
-        asyncio.run(_status_job_watch(job_id, json_output, watch_interval, workspace))
+        asyncio.run(_status_job_watch(job_id, json_output, watch_interval))
     else:
-        asyncio.run(_status_job(job_id, json_output, workspace))
+        asyncio.run(_status_job(job_id, json_output))
 
 
 def list_jobs(
@@ -282,20 +280,16 @@ def list_jobs(
 async def _status_job(
     job_id: str,
     json_output: bool,
-    workspace: Path | None,
 ) -> None:
     """Asynchronously get and display status for a specific job.
 
-    Routes through the conductor by default. Falls back to direct filesystem
-    access only if --workspace is explicitly provided (debug override).
+    Routes through the conductor. With the conductor proven not running, reads
+    the conductor's registry, read-only, and says that it did.
     """
     from marianne.daemon.detect import try_daemon_route
     from marianne.daemon.exceptions import JobSubmissionError
 
-    # Try conductor first (unless workspace override is given)
-    ws_str = str(workspace) if workspace else None
-
-    params = {"job_id": job_id, "workspace": ws_str}
+    params = {"job_id": job_id}
     schedule: dict[str, Any] | None = None
     deadline: dict[str, Any] | None = None
     try:
@@ -345,16 +339,24 @@ async def _status_job(
         )
         raise typer.Exit(1)
     else:
-        # Conductor not available — require it unless workspace is given
-        if workspace is None:
-            if not routed:
-                # Absent only without a live PID; busy otherwise (GH #455).
-                report_daemon_route_error(DaemonNotRunningError(), json_output=json_output)
-            return  # unreachable
-        # Fallback to direct filesystem access with workspace override
-        found_job, _ = await require_job_state(
-            job_id, workspace, json_output=json_output,
-        )
+        # No conductor answered. With absence proven (not busy: GH #455) the
+        # registry is the one place the last state is recorded.
+        recorded = await recorded_job_or_exit(job_id, json_output=json_output)
+        if not recorded.has_checkpoint:
+            _output_meta_status(recorded.data, json_output, recorded=True)
+            return
+        try:
+            found_job = CheckpointState.model_validate(recorded.data)
+        except Exception:  # noqa: BLE001 — structured logger reports checkpoint_model_validate_fallback
+            _logger.debug("checkpoint_model_validate_fallback", exc_info=True)
+            _output_meta_status(recorded.data, json_output, recorded=True)
+            return
+        if json_output:
+            _output_status_json(found_job, recorded=True)
+            return
+        console.print(f"[yellow]{RECORDED_NOTE}[/yellow]\n")
+        _output_status_rich(found_job)
+        return
 
     # Output as JSON if requested
     if json_output:
@@ -369,18 +371,16 @@ async def _status_job_watch(
     job_id: str,
     json_output: bool,
     interval: int,
-    workspace: Path | None,
 ) -> None:
     """Continuously monitor job status with live updates.
 
-    Routes through the conductor for each poll. Falls back to direct
-    filesystem access only if --workspace is explicitly provided.
+    Routes through the conductor for each poll. Watching follows a live job, so
+    it needs the conductor: a recorded state does not change.
 
     Args:
         job_id: Job ID to monitor.
         json_output: Output as JSON instead of rich formatting.
         interval: Refresh interval in seconds.
-        workspace: Optional workspace directory to search.
     """
     from marianne.daemon.detect import try_daemon_route
     from marianne.daemon.exceptions import JobSubmissionError
@@ -394,8 +394,7 @@ async def _status_job_watch(
             deadline: dict[str, Any] | None = None
 
             # Try conductor first
-            ws_str = str(workspace) if workspace else None
-            params = {"job_id": job_id, "workspace": ws_str}
+            params = {"job_id": job_id}
             try:
                 routed, result = await try_daemon_route("job.status", params)
             except JobSubmissionError:
@@ -429,9 +428,6 @@ async def _status_job_watch(
                     _output_meta_status(result, json_output)
                     await asyncio.sleep(interval)
                     continue
-            elif not routed and workspace is not None:
-                # Fallback to filesystem with workspace override
-                found_job, _ = await find_job_state(job_id, workspace)
             elif not routed:
                 require_conductor(routed, json_output=json_output)
                 return  # unreachable
@@ -519,6 +515,53 @@ def protocol_mismatch_warning(daemon_protocol_version: int) -> str | None:
     )
 
 
+async def _status_overview_recorded(json_output: bool) -> None:
+    """The overview with no conductor running: the registry's last recorded state.
+
+    Absence is proven the same way every other read proves it (a missing socket,
+    or no live PID: GH #455); a busy conductor is reported busy and never read
+    around. Nothing here asks the conductor, and nothing is written.
+    """
+    if not conductor_absent():
+        report_daemon_route_error(DaemonNotRunningError(), json_output=json_output)
+    try:
+        jobs = await read_recorded_jobs()
+    except RegistryUnavailable as exc:
+        report_registry_unavailable(exc, json_output=json_output)
+
+    active = [
+        j for j in jobs
+        if str(j.get("status", "")).lower() in _ACTIVE_STATUSES or _is_recurring_anchor(j)
+    ]
+    recent = [
+        j for j in jobs
+        if str(j.get("status", "")).lower() in _RECENT_TERMINAL and not _is_recurring_anchor(j)
+    ][:5]
+
+    if json_output:
+        output_json({
+            **RECORDED_JSON_KEYS,
+            "jobs_known": True,
+            "active_count": len(active),
+            "active": active,
+            "recent_count": len(recent),
+            "recent": recent,
+        })
+        return
+
+    console.print("[bold]Marianne Conductor:[/bold] [red]NOT RUNNING[/red]")
+    console.print(f"[yellow]{RECORDED_NOTE}[/yellow]\n")
+    if active:
+        console.print("[bold]ACTIVE (as last recorded)[/bold]")
+        _render_overview_jobs(active, show_elapsed=False)
+    else:
+        console.print("[dim]No active scores recorded.[/dim]")
+    if recent:
+        console.print("\n[bold]RECENT[/bold]")
+        _render_overview_jobs(recent, show_elapsed=False)
+    console.print("\n[dim]Use 'mzt status <score>' for a recorded score's details.[/dim]")
+
+
 async def _status_overview(json_output: bool) -> None:
     """Show overview of all scores — like 'git status' for Marianne.
 
@@ -539,7 +582,8 @@ async def _status_overview(json_output: bool) -> None:
         raise typer.Exit(1) from None
 
     if not routed:
-        report_daemon_route_error(DaemonNotRunningError(), json_output=json_output)
+        await _status_overview_recorded(json_output)
+        return
 
     # Get job list
     try:
@@ -958,7 +1002,9 @@ def _render_schedule_status(schedule: dict[str, Any]) -> None:
         console.print(f"  Last drop: {outcome} ({drops} consecutive)")
 
 
-def _output_meta_status(meta: dict[str, Any], json_output: bool) -> None:
+def _output_meta_status(
+    meta: dict[str, Any], json_output: bool, *, recorded: bool = False,
+) -> None:
     """Render basic status from JobMeta when full CheckpointState is unavailable.
 
     This happens when the conductor has the job registered but the state file
@@ -976,10 +1022,14 @@ def _output_meta_status(meta: dict[str, Any], json_output: bool) -> None:
         sanitized_meta.pop("deadline", None)
     else:
         sanitized_meta["deadline"] = deadline
+    if recorded:
+        sanitized_meta.update(RECORDED_JSON_KEYS)
     if json_output:
         output_json(sanitized_meta)
         return
 
+    if recorded:
+        console.print(f"[yellow]{RECORDED_NOTE}[/yellow]\n")
     job_id = meta.get("job_id", "unknown")
     status = meta.get("status", "unknown")
     color = {"running": "green", "queued": "blue", "failed": "red"}.get(status, "yellow")
@@ -1071,8 +1121,13 @@ def _output_status_json(
     *,
     schedule: dict[str, Any] | None = None,
     deadline: dict[str, Any] | None = None,
+    recorded: bool = False,
 ) -> None:
-    """Output job status as JSON."""
+    """Output job status as JSON.
+
+    ``recorded`` marks a state read from the conductor's registry while no
+    conductor runs: the output then says so, in the machine-readable keys too.
+    """
     # Build a clean JSON representation
     # Use last_completed_sheet for progress since it's more reliable than counting sheets dict
     completed = job.last_completed_sheet
@@ -1226,6 +1281,8 @@ def _output_status_json(
         output["schedule"] = schedule
     if deadline is not None:
         output["deadline"] = deadline
+    if recorded:
+        output.update(RECORDED_JSON_KEYS)
 
     output_json(output)
 

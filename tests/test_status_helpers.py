@@ -400,7 +400,7 @@ class TestStatusCommandEdgeCases:
         )
         _write_state(tmp_path, state)
 
-        result = runner.invoke(app, ["status", "parallel-job", "--workspace", str(tmp_path)])
+        result = runner.invoke(app, ["status", "parallel-job"])
         assert result.exit_code == 0
         assert "Parallel" in result.stdout
 
@@ -422,7 +422,7 @@ class TestStatusCommandEdgeCases:
         )
         _write_state(tmp_path, state)
 
-        result = runner.invoke(app, ["status", "cb-job", "--workspace", str(tmp_path)])
+        result = runner.invoke(app, ["status", "cb-job"])
         assert result.exit_code == 0
         assert "Circuit Breaker" in result.stdout
         assert "OPEN" in result.stdout
@@ -446,7 +446,7 @@ class TestStatusCommandEdgeCases:
         _write_state(tmp_path, state)
 
         result = runner.invoke(
-            app, ["status", "cb-json-job", "--json", "--workspace", str(tmp_path)]
+            app, ["status", "cb-json-job", "--json"]
         )
         assert result.exit_code == 0
         data = json.loads(result.stdout)
@@ -483,7 +483,7 @@ class TestStatusCommandEdgeCases:
         )
         _write_state(tmp_path, state)
 
-        result = runner.invoke(app, ["status", "err-job", "--workspace", str(tmp_path)])
+        result = runner.invoke(app, ["status", "err-job"])
         assert result.exit_code == 0
         assert "Error" in result.stdout or "error" in result.stdout.lower()
 
@@ -537,7 +537,7 @@ class TestStatusJsonOutput:
         _write_state(tmp_path, state)
 
         result = runner.invoke(
-            app, ["status", "json-schema-test", "--json", "--workspace", str(tmp_path)]
+            app, ["status", "json-schema-test", "--json"]
         )
         assert result.exit_code == 0
         data = json.loads(result.stdout)
@@ -578,7 +578,7 @@ class TestStatusJsonOutput:
         _write_state(tmp_path, state)
 
         result = runner.invoke(
-            app, ["status", "progress-test", "--json", "--workspace", str(tmp_path)]
+            app, ["status", "progress-test", "--json"]
         )
         data = json.loads(result.stdout)
         assert data["progress"]["completed"] == 7
@@ -609,7 +609,7 @@ class TestStatusJsonOutput:
         )
         _write_state(tmp_path, state)
 
-        result = runner.invoke(app, ["status", "cost-test", "--json", "--workspace", str(tmp_path)])
+        result = runner.invoke(app, ["status", "cost-test", "--json"])
         data = json.loads(result.stdout)
         assert data["cost"]["total_estimated_cost"] == 1.23
         assert data["cost"]["total_input_tokens"] == 5000
@@ -645,7 +645,7 @@ class TestStatusJsonOutput:
         _write_state(tmp_path, state)
 
         result = runner.invoke(
-            app, ["status", "json-errors-test", "--json", "--workspace", str(tmp_path)]
+            app, ["status", "json-errors-test", "--json"]
         )
         data = json.loads(result.stdout)
         assert len(data["recent_errors"]) >= 1
@@ -677,7 +677,7 @@ class TestStatusJsonOutput:
         _write_state(tmp_path, state)
 
         result = runner.invoke(
-            app, ["status", "duration-test", "--json", "--workspace", str(tmp_path)]
+            app, ["status", "duration-test", "--json"]
         )
         data = json.loads(result.stdout)
         assert data["sheets"]["1"]["execution_duration_seconds"] == 42.5
@@ -755,7 +755,7 @@ class TestStatusRichRendering:
         )
         _write_state(tmp_path, state)
 
-        result = runner.invoke(app, ["status", "cost-rich-test", "--workspace", str(tmp_path)])
+        result = runner.invoke(app, ["status", "cost-rich-test"])
         assert result.exit_code == 0
         assert "Cost" in result.stdout
         assert "$2.50" in result.stdout
@@ -785,7 +785,7 @@ class TestStatusRichRendering:
         )
         _write_state(tmp_path, state)
 
-        result = runner.invoke(app, ["status", "hooks-test", "--workspace", str(tmp_path)])
+        result = runner.invoke(app, ["status", "hooks-test"])
         assert result.exit_code == 0
         assert "Hook" in result.stdout
 
@@ -808,7 +808,7 @@ class TestStatusRichRendering:
         )
         _write_state(tmp_path, state)
 
-        result = runner.invoke(app, ["status", "timing-test", "--workspace", str(tmp_path)])
+        result = runner.invoke(app, ["status", "timing-test"])
         assert result.exit_code == 0
         # Beautified status shows timing in header ("elapsed") and Stats section
         assert "elapsed" in result.stdout or "Stats" in result.stdout
@@ -1041,7 +1041,7 @@ class TestStatusShowsLoopStateAndAccumulatedCost:
         job = self._job_with_loop()
         job.job_id = "loop-json"
         _write_state(tmp_path, job)
-        result = runner.invoke(app, ["status", "loop-json", "--workspace", str(tmp_path), "--json"])
+        result = runner.invoke(app, ["status", "loop-json", "--json"])
         assert result.exit_code == 0, result.output
         data = json.loads(result.stdout)
         assert data["loops"][0]["completed_reason"] == "cost_limit_exceeded"

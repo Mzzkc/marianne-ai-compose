@@ -167,10 +167,23 @@ class JobRegistry:
     DEFAULT_BUSY_TIMEOUT_SECONDS: ClassVar[float] = 30.0
 
     def __init__(
-        self, db_path: Path, *, busy_timeout_seconds: float | None = None,
+        self,
+        db_path: Path,
+        *,
+        busy_timeout_seconds: float | None = None,
+        read_only: bool = False,
     ) -> None:
+        """Bind a registry to ``db_path``.
+
+        ``read_only`` is for readers that are not the conductor (the CLI
+        answering while no conductor runs). It opens the file with SQLite's
+        ``mode=ro``: no directory is created, no table or column is added, no
+        journal mode is set, and any write fails. The file must already exist.
+        """
         self._db_path = db_path
-        db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._read_only = read_only
+        if not read_only:
+            db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn: aiosqlite.Connection | None = None
         timeout = (
             self.DEFAULT_BUSY_TIMEOUT_SECONDS
@@ -182,7 +195,15 @@ class JobRegistry:
         self._busy_timeout_seconds = timeout
 
     async def open(self) -> None:
-        """Open the database connection and create tables."""
+        """Open the database connection and create tables.
+
+        A ``read_only`` registry opens the existing file read-only, checks
+        that it has every column the registry reads (it never adds one), and
+        leaves it as it found it.
+        """
+        if self._read_only:
+            await self._open_read_only()
+            return
         conn = await aiosqlite.connect(
             str(self._db_path), timeout=self._busy_timeout_seconds,
         )
@@ -198,6 +219,22 @@ class JobRegistry:
             raise
         self._conn = conn
         _logger.info("registry.opened", path=str(self._db_path))
+
+    async def _open_read_only(self) -> None:
+        conn = await aiosqlite.connect(
+            f"file:{self._db_path}?mode=ro", uri=True, timeout=self._busy_timeout_seconds,
+        )
+        try:
+            conn.row_factory = aiosqlite.Row
+            await conn.execute(
+                f"PRAGMA busy_timeout={int(self._busy_timeout_seconds * 1000)}"
+            )
+            await self._require_whole_schema(conn)
+        except Exception:
+            await conn.close()
+            raise
+        self._conn = conn
+        _logger.debug("registry.opened_read_only", path=str(self._db_path))
 
     @property
     def _db(self) -> aiosqlite.Connection:

@@ -309,7 +309,7 @@ class TestRunStatusResumeWorkflow:
         # Check status
         result = runner.invoke(
             app,
-            ["status", "integration-test-job", "--workspace", str(workspace)],
+            ["status", "integration-test-job"],
         )
 
         assert result.exit_code == 0
@@ -383,7 +383,7 @@ class TestRunStatusResumeWorkflow:
         _seed_registry(workspace, paused_state)
 
         # Step 2: Check status
-        result = runner.invoke(app, ["status", "e2e-test-job", "--workspace", str(workspace)])
+        result = runner.invoke(app, ["status", "e2e-test-job"])
         assert result.exit_code == 0
         assert "PAUSED" in result.stdout
         assert "1" in result.stdout and "3" in result.stdout  # 1/3 sheets
@@ -770,7 +770,7 @@ class TestErrorHandlingIntegration:
         workspace = tmp_path / "empty"
         workspace.mkdir()
 
-        result = runner.invoke(app, ["status", "nonexistent-job", "--workspace", str(workspace)])
+        result = runner.invoke(app, ["status", "nonexistent-job"])
         assert result.exit_code == 1
         assert "not found" in result.stdout.lower()
 

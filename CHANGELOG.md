@@ -7,8 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`mzt status`, `mzt errors` and `mzt history` answer when the conductor is
+  not running (CUT5).** With no conductor they refused with "Marianne
+  conductor is not running", though everything they show is in the
+  conductor's own job registry. They now read that registry, read-only (the
+  file is opened `mode=ro`: nothing is created, migrated or written), and say
+  `Conductor not running. Showing the last recorded state from the
+  conductor's registry.`; `--json` adds `"conductor": "not_running"`.
+  `mzt status` with no score id lists the recorded scores the same way. It is
+  the last recorded state, not a live one: `mzt status --watch` still needs
+  the conductor, a score the registry does not hold is "not found", a
+  registry that cannot be read is named, and a conductor that is alive but
+  not answering is still reported busy and is never read around. No second
+  store, cache or workspace file is involved.
+
 ### Removed
 
+- **`mzt status`, `mzt errors` and `mzt history` no longer accept the hidden
+  `--workspace` / `-w` (CUT5).** The path was never read: the conductor
+  ignored it and the fallback read the registry. Passing it exits with
+  `--workspace was removed; mzt status needs no workspace.` (and the same for
+  `errors` and `history`).
 - **`mzt list` and `mzt dashboard` no longer accept `--workspace` / `-w`
   (CUT5).** The option was deprecated twice and never removed, and neither
   command ever read it: `mzt list` discarded the path and `mzt dashboard`
