@@ -2,6 +2,7 @@
 
 import logging
 import os
+import sys
 import tempfile
 from collections.abc import Generator
 from pathlib import Path
@@ -12,6 +13,17 @@ import structlog
 
 from marianne.core.checkpoint import CheckpointState
 from marianne.state.base import StateBackend
+
+# The compiler under test is the one this repository PINS (the `compiler`
+# submodule), never whichever copy the environment has installed. A developer
+# venv with an editable install from another checkout otherwise runs the
+# compile tests, and the drift gate that compares the shipped agent package
+# with the generator (GH #633), against the wrong generator. It must be first
+# on the path before any test module imports it, so it is set here. With the
+# submodule not checked out the directory is empty and nothing is added.
+_PINNED_COMPILER_SRC = Path(__file__).resolve().parents[1] / "compiler" / "src"
+if (_PINNED_COMPILER_SRC / "marianne_compiler").is_dir():
+    sys.path.insert(0, str(_PINNED_COMPILER_SRC))
 
 # Interactive-mode isolation: any test that reaches a real TmuxControl with
 # the DEFAULT socket (e.g. daemon-manager startup tests, whose orphan sweep

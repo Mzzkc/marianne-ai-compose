@@ -539,3 +539,13 @@ def test_shipped_agent_scores_match_pinned_compiler_generator(tmp_path: Path) ->
         "Shipped plugins/marianne/agent-scores/ differs from compiler generator output: "
         + ", ".join(mismatched[:10])
     )
+
+
+def test_the_compiler_under_test_is_the_pinned_submodule() -> None:
+    """The drift gate compares against the generator this repository pins (GH #633)."""
+    import marianne_compiler
+
+    repo_root = Path(__file__).resolve().parents[1]
+    assert Path(marianne_compiler.__file__).resolve().is_relative_to(
+        (repo_root / "compiler" / "src").resolve()
+    ), f"marianne_compiler imported from {marianne_compiler.__file__}, not the pinned submodule"
