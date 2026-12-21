@@ -1715,6 +1715,14 @@ class BatonCore:
         )
         if flow is not None and flow.state.pause_reason is not None:
             self._jobs[job_id].paused = True
+        if any(sheet.status == BatonSheetStatus.FERMATA for sheet in sheets.values()):
+            # A sheet waiting for a composer's decision holds the whole job
+            # while the job is live (``job.paused``, set where the sheet
+            # enters FERMATA). The checkpoint persists the sheet's FERMATA but
+            # no job-level pause, so a job rebuilt from it must close the gate
+            # again, or a sibling sheet dispatches under an owed decision. The
+            # resolve and timeout handlers open it once no sheet is held.
+            self._jobs[job_id].paused = True
         self._state_dirty = True
 
         # F-440: Re-propagate failure for any sheet that's already FAILED.
