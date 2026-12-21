@@ -78,6 +78,34 @@ _TRANSCRIPT_DIR = Path.home() / ".marianne" / "interactive-logs"
 
 
 
+def rotate_earlier_session_evidence(*paths: Path) -> None:
+    """Move aside what an earlier session of the same name left (GH #645).
+
+    A fallback attempt runs under the attempt number of the attempt it
+    replaces, so it gets the same session name and the same transcript and
+    supervisor-report paths. Each existing non-empty file is renamed to the
+    first free ``<name>.1``, ``<name>.2``, ... so the screen that made the
+    earlier attempt end is still on disk after the next one starts. An empty
+    file holds no evidence and is left for the new session to truncate.
+    """
+    for path in paths:
+        try:
+            if not path.is_file() or path.stat().st_size == 0:
+                continue
+            number = 1
+            while (rotated := path.with_name(f"{path.name}.{number}")).exists():
+                number += 1
+            path.rename(rotated)
+        except OSError as e:
+            # Evidence is best-effort; failing to keep it must not fail the
+            # attempt, but the loss is logged where the evidence would be.
+            _logger.warning(
+                "interactive_evidence_rotation_failed",
+                path=str(path),
+                error=str(e),
+            )
+
+
 def completion_marker_path(
     workspace: Path, job_id: str, sheet_num: int, attempt: int,
 ) -> Path:
@@ -532,6 +560,10 @@ class InteractiveCliBackend(WorkspaceMcpConfigMixin, Backend):
             if self._on_process_group_spawned is not None:
                 # pane pid == its own pgid (spike-verified, test-pinned)
                 self._on_process_group_spawned(pid, pid)
+
+        await asyncio.to_thread(
+            rotate_earlier_session_evidence, transcript, supervisor_report_path,
+        )
 
         _logger.info(
             "interactive_execute_start",

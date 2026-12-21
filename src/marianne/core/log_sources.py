@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
+import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -286,18 +288,28 @@ def _append_interactive_sources(
     if not log_dir.is_dir():
         return
 
-    def sort_key(path: Path) -> tuple[int, int, str]:
-        parts = path.stem.rsplit("-a", 1)
-        if len(parts) != 2:
-            return (9999, 9999, path.name)
-        left, attempt = parts
-        sheet = left.rsplit("-s", 1)[-1]
-        try:
-            return (int(sheet), int(attempt), path.name)
-        except ValueError:
-            return (9999, 9999, path.name)
+    # GH #645: an earlier session of the same name is rotated to ``.log.N``;
+    # list those (oldest first) before the current ``.log``.
+    attempt_re = re.compile(r"-s(?P<sheet>\d+)-a(?P<attempt>\d+)\.log(?:\.(?P<rotation>\d+))?$")
 
-    for path in sorted(log_dir.glob(f"mzt-{job_id}-s*-a*.log"), key=sort_key):
+    def sort_key(path: Path) -> tuple[int, int, int, str]:
+        match = attempt_re.search(path.name)
+        if match is None:  # unreachable: filtered above; keeps the key total
+            return (9999, 9999, 0, path.name)
+        rotation = match.group("rotation")
+        return (
+            int(match.group("sheet")),
+            int(match.group("attempt")),
+            int(rotation) if rotation is not None else sys.maxsize,
+            path.name,
+        )
+
+    transcripts = [
+        path
+        for path in log_dir.glob(f"mzt-{job_id}-s*-a*.log*")
+        if attempt_re.search(path.name)
+    ]
+    for path in sorted(transcripts, key=sort_key):
         _append_source(
             sources,
             seen,

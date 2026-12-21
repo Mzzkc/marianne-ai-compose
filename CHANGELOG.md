@@ -60,6 +60,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only while "No, exit" is under the cursor, so Down then Enter always
   chooses "Yes, I trust this folder".
 
+
+- **A fallback attempt no longer destroys the evidence of the limit that sent
+  it there (GH #645).** An interactive sheet that ended on a rate limit and
+  moved to a fallback instrument ran under the same attempt number, so its
+  session had the same name and its transcript and supervisor report replaced
+  the earlier ones: whether the provider really refused could no longer be
+  answered from disk. An earlier session's transcript and supervisor report are
+  now moved aside to `.1`, `.2`, ... before the next session of that name
+  starts, and `mzt logs` and the dashboard list them in order. The
+  `interactive_provider_error_screen` log line now also carries the `pattern`
+  that matched and a `screen_tail` of at most 600 characters around the match.
 - **A sheet whose route cannot run is moved only onto one that can, and a
   chain that cannot run is no longer used up (GH #521 follow-up).** At
   dispatch two walks moved a sheet along its fallback chain, one for a held

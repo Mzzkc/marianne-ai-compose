@@ -11,6 +11,7 @@ import asyncio
 import json
 import re
 import sqlite3
+import sys
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -278,18 +279,27 @@ def _append_snapshot_log_sources(
         _append_log_source(sources, seen, path, f"snapshot log: {path.name}")
 
 
-_ATTEMPT_LOG_RE = re.compile(r"-s(?P<sheet>\d+)-a(?P<attempt>\d+)\.log$")
+# GH #645: an earlier session of the same name is rotated to ``.log.N``.
+_ATTEMPT_LOG_RE = re.compile(
+    r"-s(?P<sheet>\d+)-a(?P<attempt>\d+)\.log(?:\.(?P<rotation>\d+))?$"
+)
 _ANSI_ESCAPE_RE = re.compile(
     r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1B\\))"
 )
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
-def _attempt_log_sort_key(path: Path) -> tuple[int, int, str]:
+def _attempt_log_sort_key(path: Path) -> tuple[int, int, int, str]:
     match = _ATTEMPT_LOG_RE.search(path.name)
     if match:
-        return (int(match.group("sheet")), int(match.group("attempt")), path.name)
-    return (9999, 9999, path.name)
+        rotation = match.group("rotation")
+        return (
+            int(match.group("sheet")),
+            int(match.group("attempt")),
+            int(rotation) if rotation is not None else sys.maxsize,
+            path.name,
+        )
+    return (9999, 9999, 0, path.name)
 
 
 def _append_interactive_log_sources(
@@ -302,7 +312,12 @@ def _append_interactive_log_sources(
     if not log_dir.is_dir():
         return
 
-    for path in sorted(log_dir.glob(f"mzt-{job_id}-s*-a*.log"), key=_attempt_log_sort_key):
+    transcripts = [
+        path
+        for path in log_dir.glob(f"mzt-{job_id}-s*-a*.log*")
+        if _ATTEMPT_LOG_RE.search(path.name)
+    ]
+    for path in sorted(transcripts, key=_attempt_log_sort_key):
         _append_log_source(
             sources,
             seen,

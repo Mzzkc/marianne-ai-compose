@@ -82,6 +82,14 @@ _SIGNAL_NAMES = {
 # value to _CHILD_GRACE_SECONDS so the two cannot drift silently.
 _ESCALATION_GRACE_FALLBACK_SECONDS = 1.0
 
+# GH #645: how much of the screen around a provider-error match is written to
+# the structured log. The log line is the evidence for why a limit was
+# declared, so it must not depend on a transcript surviving; it is capped so
+# a screen full of agent text (possibly the prompt) is never logged whole.
+_EVIDENCE_CHARS_BEFORE = 200
+_EVIDENCE_CHARS_AFTER = 300
+_EVIDENCE_MAX_CHARS = 600
+
 DriverOutcome = Literal[
     "completed",        # agent created the completion marker
     "nudges_exhausted", # idle with budget spent; validations arbitrate
@@ -90,6 +98,20 @@ DriverOutcome = Literal[
     "startup_failed",   # never reached the ready prompt
     "provider_error",   # verified provider/account/runtime error screen
 ]
+
+
+@dataclass(frozen=True)
+class ProviderErrorScreen:
+    """A provider-error screen the driver recognised, with what matched it."""
+
+    kind: str
+    """``rate_limit``, ``auth``, ``crash`` or ``capacity``."""
+
+    pattern: str
+    """The profile pattern that matched."""
+
+    tail: str
+    """A capped slice of the screen around the match (evidence, not the screen)."""
 
 
 @dataclass
@@ -548,13 +570,9 @@ class InteractiveSessionDriver:
                     session, transcript_path,
                 )
 
-            provider_error_kind = self._provider_error_screen_kind(screen)
-            if provider_error_kind is not None:
-                _logger.warning(
-                    "interactive_provider_error_screen",
-                    session=session,
-                    kind=provider_error_kind,
-                )
+            provider_error = self._provider_error_screen(screen)
+            if provider_error is not None:
+                self._log_provider_error_screen(session, provider_error)
                 return "provider_error", last_screen, total_nudges, None
 
             busy = any(r.search(screen) for r in busy_res)
@@ -613,13 +631,9 @@ class InteractiveSessionDriver:
             last_screen = screen
             if marker_path.is_file():
                 return "completed", last_screen, total_nudges, None
-            provider_error_kind = self._provider_error_screen_kind(screen)
-            if provider_error_kind is not None:
-                _logger.warning(
-                    "interactive_provider_error_screen",
-                    session=session,
-                    kind=provider_error_kind,
-                )
+            provider_error = self._provider_error_screen(screen)
+            if provider_error is not None:
+                self._log_provider_error_screen(session, provider_error)
                 return "provider_error", last_screen, total_nudges, None
             if any(r.search(screen) for r in busy_res):
                 # The agent resumed work while the policy was thinking;
@@ -817,8 +831,8 @@ class InteractiveSessionDriver:
         lines = screen.splitlines()
         return "\n".join(lines[:-tail]) if len(lines) > tail else ""
 
-    def _provider_error_screen_kind(self, screen: str) -> str | None:
-        """Return the verified provider error kind currently on screen.
+    def _provider_error_screen(self, screen: str) -> ProviderErrorScreen | None:
+        """Return the verified provider error currently on screen, with evidence.
 
         These patterns are profile-owned and deliberately separate from the
         broad CLI stdout/stderr classifiers. The driver checks them before
@@ -832,9 +846,26 @@ class InteractiveSessionDriver:
             ("capacity", self._config.capacity_screen_patterns),
         )
         for kind, patterns in checks:
-            if any(re.search(pattern, screen, re.IGNORECASE) for pattern in patterns):
-                return kind
+            for pattern in patterns:
+                match = re.search(pattern, screen, re.IGNORECASE)
+                if match is None:
+                    continue
+                start = max(0, match.start() - _EVIDENCE_CHARS_BEFORE)
+                end = min(len(screen), match.end() + _EVIDENCE_CHARS_AFTER)
+                tail = screen[start:end][:_EVIDENCE_MAX_CHARS]
+                return ProviderErrorScreen(kind=kind, pattern=pattern, tail=tail)
         return None
+
+    @staticmethod
+    def _log_provider_error_screen(session: str, found: ProviderErrorScreen) -> None:
+        """Log which pattern matched and the capped screen text it matched in."""
+        _logger.warning(
+            "interactive_provider_error_screen",
+            session=session,
+            kind=found.kind,
+            pattern=found.pattern,
+            screen_tail=found.tail,
+        )
 
     @staticmethod
     def _remove_marker(marker_path: Path) -> None:

@@ -108,3 +108,41 @@ def test_discover_interactive_transcripts_are_raw_debug(tmp_path: Path) -> None:
     assert len(transcript_sources) == 1
     assert transcript_sources[0].path == transcript.resolve()
     assert transcript_sources[0].raw_state == "raw_debug"
+
+
+def test_discover_interactive_transcripts_includes_rotated_earlier_sessions(
+    tmp_path: Path,
+) -> None:
+    """GH #645: a fallback attempt's session reuses the name of the attempt it
+    replaced, and the earlier transcript is rotated to ``.log.N``. Both stay
+    readable, earlier session first."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    interactive_root = tmp_path / "interactive"
+    interactive_root.mkdir()
+    for name in (
+        "mzt-alpha-s1-a1.log",
+        "mzt-alpha-s1-a1.log.1",
+        "mzt-alpha-s1-a1.log.2",
+        "mzt-alpha-s1-a2.log",
+    ):
+        (interactive_root / name).write_text("provider screen\n")
+    (interactive_root / "mzt-alpha-s1-a1.supervisor.json").write_text("{}")
+
+    sources = discover_job_log_sources(
+        "alpha",
+        _state("alpha", workspace, status=JobStatus.COMPLETED),
+        db_path=tmp_path / "missing.db",
+        conductor_log_path=tmp_path / "missing-conductor.log",
+        interactive_log_root=interactive_root,
+    )
+
+    names = [
+        source.path.name for source in sources if source.kind == "interactive_transcript"
+    ]
+    assert names == [
+        "mzt-alpha-s1-a1.log.1",
+        "mzt-alpha-s1-a1.log.2",
+        "mzt-alpha-s1-a1.log",
+        "mzt-alpha-s1-a2.log",
+    ]

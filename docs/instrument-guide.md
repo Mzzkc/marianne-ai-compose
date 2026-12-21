@@ -855,6 +855,18 @@ evidence, not an error path. The backend also logs the report
 (`interactive_supervisor_report` with the forwarded signals and escalation
 fields) for observability on every supervised attempt.
 
+**Evidence of why an interactive attempt ended (GH #645).** A sheet that moves
+to a fallback instrument after a limit runs under the same attempt number, so
+its session has the same name (`mzt-{job}-s{sheet}-a{attempt}`) as the one it
+replaces. Before a session starts, an earlier session's non-empty transcript
+and supervisor report are renamed to the first free `.1`, `.2`, ... suffix
+(`<session>.log.1`, `<session>.supervisor.json.1`), oldest first, in
+`~/.marianne/interactive-logs/`; `mzt logs` lists them before the current
+transcript. When a provider-error screen ends an attempt, the structured line
+`interactive_provider_error_screen` carries `kind`, the profile `pattern` that
+matched and `screen_tail`, at most 600 characters of the screen around the
+match, so the reason a limit was declared does not depend on a transcript.
+
 #### `models` — Available Models
 
 Each model entry describes capacity and pricing:
