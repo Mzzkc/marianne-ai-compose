@@ -337,6 +337,24 @@ def test_doctor_held_default_model_error_names_that_model(
 
 
 @pytest.mark.parametrize("mode", ["text", "json"])
+@pytest.mark.parametrize("model", ["big[1m]", "big[bold]"])
+def test_doctor_held_model_name_with_brackets_is_printed_whole(
+    venue: dict[str, InstrumentProfile],
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    model: str,
+) -> None:
+    """A model name is text, not terminal markup: ``[bold]`` would be eaten as a style."""
+    venue["agent"] = venue["agent"].model_copy(update={"default_model": model})
+    _held(monkeypatch, {f"agent:{model}": 120.0})
+
+    result = _doctor(mode)
+
+    assert result.exit_code == 1
+    assert f"mzt clear-rate-limits -i agent:{model}" in " ".join(result.output.split())
+
+
+@pytest.mark.parametrize("mode", ["text", "json"])
 def test_doctor_held_model_with_unknown_default_names_each_held_model(
     venue: dict[str, InstrumentProfile], monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
