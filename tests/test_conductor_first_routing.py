@@ -151,30 +151,6 @@ class TestStatusRoutesThruConductor:
         assert output["job_id"] == "test-job"
         assert output["status"] == "completed"
 
-    def test_status_workspace_override_falls_back(self, tmp_path: Path):
-        """Status with --workspace falls back to filesystem when conductor unavailable."""
-        state = _make_job_state(status=JobStatus.COMPLETED)
-
-        with (
-            patch(
-                "marianne.daemon.detect.try_daemon_route",
-                new_callable=AsyncMock,
-                return_value=(False, None),
-            ),
-            # Patch at the import location in status.py, not in helpers.py
-            patch(
-                "marianne.cli.commands.status.require_job_state",
-                new_callable=AsyncMock,
-                return_value=(state, MagicMock()),
-            ),
-        ):
-            result = runner.invoke(
-                app,
-                ["status", "test-job", "--workspace", str(tmp_path)],
-            )
-
-        assert result.exit_code == 0
-
 
 class TestPauseRoutesThruConductor:
     """Pause command routes through conductor by default."""

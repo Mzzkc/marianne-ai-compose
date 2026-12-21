@@ -579,13 +579,13 @@ class TestStatusCommand:
         assert "completed" in result.stdout.lower()
         assert "failed" in result.stdout.lower()
 
-    def test_status_nonexistent_workspace(self, tmp_path: Path) -> None:
-        """Test status command with nonexistent workspace."""
+    def test_status_refuses_the_removed_workspace_option(self, tmp_path: Path) -> None:
+        """``status --workspace`` was removed: the path was never read."""
         fake_workspace = tmp_path / "does_not_exist"
 
         result = runner.invoke(app, ["status", "some-job", "--workspace", str(fake_workspace)])
-        assert result.exit_code == 1
-        assert "Workspace not found" in result.stdout
+        assert result.exit_code == 2
+        assert "--workspace was removed" in result.output
 
 
 class TestResumeCommand:

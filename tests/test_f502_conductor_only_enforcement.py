@@ -125,31 +125,17 @@ class TestRecoverCommand:
 class TestStatusCommand:
     """Test status command conductor-only enforcement.
 
-    The status command retains --workspace as a hidden debug override,
-    but still routes through the conductor by default (F-502).
+    ``status --workspace`` was a hidden override that read around the
+    conductor. It is removed, as on pause, resume and recover: with no
+    conductor, status reads the conductor's own registry and nothing else.
     """
 
-    def test_status_workspace_is_hidden_debug_override(self, monkeypatch):
-        """Status --workspace is accepted but only as a hidden debug override.
-
-        Unlike pause/resume/recover (which fully removed --workspace),
-        the status command keeps it as a hidden option for debug use.
-        The command still routes through the conductor first.
-        """
-        async def absent_conductor(*args, **kwargs):
-            return False, None
-
-        monkeypatch.setattr("marianne.daemon.detect.try_daemon_route", absent_conductor)
+    def test_status_no_workspace_parameter(self):
+        """Status command should not accept --workspace parameter."""
         runner = CliRunner()
         result = runner.invoke(app, ["status", "test-job", "--workspace", "/tmp/test"])
 
-        # --workspace is accepted (hidden debug override), so we should NOT
-        # see "no such option". The command proceeds and fails because the
-        # job doesn't exist — that's the expected behavior.
         assert result.exit_code != 0
-        assert "no such option" not in result.output.lower(), (
-            f"--workspace should be accepted as hidden debug override, got: {result.output}"
-        )
-        assert "not found" in result.output.lower(), (
-            f"Expected job-not-found error, got: {result.output}"
+        assert "--workspace was removed" in result.output, (
+            f"Expected parameter rejection, got: {result.output}"
         )

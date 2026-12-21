@@ -619,14 +619,14 @@ class TestAllCLICommandsFunctional:
         assert "score(s)" in result.stdout
 
     def test_status_command_works(self, multi_job_workspace: Path) -> None:
-        """Status command requires conductor (F-502 removed workspace fallback)."""
-        # Note: --workspace flag removed in F-502. Status now requires conductor.
+        """With no conductor, status answers from the conductor's registry and says so."""
         result = runner.invoke(
             app,
             ["status", "job-completed-1"],
         )
-        assert result.exit_code == 1
-        assert "conductor is not running" in result.stdout.lower()
+        assert result.exit_code == 0
+        assert "conductor not running" in result.stdout.lower()
+        assert "job-completed-1" in result.stdout
 
     def test_resume_command_works(self, multi_job_workspace: Path) -> None:
         """Resume command requires conductor (F-502 removed workspace fallback)."""
