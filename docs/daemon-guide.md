@@ -524,11 +524,17 @@ Key capabilities:
   is not limited; `mzt clear-rate-limits` with no instrument also sweeps any sheet
   left WAITING on an unlimited instrument back to PENDING. An expiry or a clear of
   one instrument touches only that instrument's sheets. A ready sheet whose
-  current instrument is rate-limited advances along its fallback chain at
-  dispatch (`baton.rate_limit.fallback_advanced` with `at: dispatch`) instead of
+  route cannot run (rate-limited, circuit breaker open, or instrument not
+  registered) advances along its fallback chain at dispatch
+  (`baton.rate_limit.fallback_advanced` with `at: dispatch`) instead of
   waiting for the limit to expire; this is how a loop member reopened on its
   limited primary reaches the fallback its earlier pass already used (GH #521).
-  Only a sheet with no fallback left, or whose whole chain is limited, waits.
+  The sheet moves only onto the first later entry that can run right now (its
+  profile is loaded, its route is not held, its breaker is closed) and steps
+  over the entries that cannot. When no entry can run, the sheet is not moved
+  and its chain is left whole, so whichever entry becomes available first can
+  be reached; `mzt status` then names the route that blocked it, the sheet's
+  own current route (`rate_limited` or `circuit_breaker`).
 - **Restart recovery** — baton state persists and reconciles with CheckpointState on restart
 - **Cost enforcement** — per-sheet and per-job cost limits enforced after every attempt
 - **Full prompt assembly** — the baton renders prompts through the complete pipeline

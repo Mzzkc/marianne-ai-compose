@@ -1487,41 +1487,37 @@ class BatonCore:
             return "unavailable"
         return "execution_failed"
 
-    def _advance_rate_limited_sheet(
+    def _advance_fallback_at_dispatch(
         self,
         sheet: SheetExecutionState,
         job_id: str,
-        config: Any,
+        reason: str,
     ) -> str | None:
-        """Advance a ready sheet past rate-limited chain entries at dispatch (GH #521).
+        """Move a ready sheet one entry along its fallback chain at dispatch.
 
-        Walks the fallback chain while the dispatch config holds the current
-        entry's route (instrument plus model, GH #640). Returns the first entry
-        that is not limited, or None when the chain is exhausted or there is
-        nothing to advance to (the sheet then waits for ``RateLimitExpired`` as
-        before).
+        One step, unconditionally: the caller (``dispatch._walk_to_available_route``)
+        has already decided that the entry stepped onto, and every entry stepped
+        over, are the right ones, so a chain is never spent on a guess. ``reason``
+        is why the entry being LEFT cannot run: ``rate_limit`` (GH #521) or
+        ``unavailable``. Returns the entry moved to, or None when the chain is spent.
         """
-        advanced: str | None = None
-        while (
-            config.route_limited(sheet.instrument_name or "", sheet.model)
-            and sheet.has_fallback_available
-        ):
-            from_instrument = sheet.instrument_name or ""
-            to_instrument = sheet.advance_fallback("rate_limit")
-            if to_instrument is None:
-                break
-            self._ensure_instrument_registered(to_instrument)
-            sheet.status = BatonSheetStatus.PENDING
-            self._state_dirty = True
-            self._fallback_events.append(
-                InstrumentFallback(
-                    job_id=job_id,
-                    sheet_num=sheet.sheet_num,
-                    from_instrument=from_instrument,
-                    to_instrument=to_instrument,
-                    reason="rate_limit",
-                )
+        from_instrument = sheet.instrument_name or ""
+        to_instrument = sheet.advance_fallback(reason)
+        if to_instrument is None:
+            return None
+        self._ensure_instrument_registered(to_instrument)
+        sheet.status = BatonSheetStatus.PENDING
+        self._state_dirty = True
+        self._fallback_events.append(
+            InstrumentFallback(
+                job_id=job_id,
+                sheet_num=sheet.sheet_num,
+                from_instrument=from_instrument,
+                to_instrument=to_instrument,
+                reason=reason,
             )
+        )
+        if reason == "rate_limit":
             _logger.info(
                 "baton.rate_limit.fallback_advanced",
                 extra={
@@ -1532,10 +1528,19 @@ class BatonCore:
                     "at": "dispatch",
                 },
             )
-            advanced = to_instrument
-        if advanced is not None and config.route_limited(advanced, sheet.model):
-            return None
-        return advanced
+        else:
+            _logger.info(
+                "baton.sheet.instrument_fallback",
+                extra={
+                    "job_id": job_id,
+                    SHEET_NUM_KEY: sheet.sheet_num,
+                    "from_instrument": from_instrument,
+                    "to_instrument": to_instrument,
+                    "reason": reason,
+                    "at": "dispatch",
+                },
+            )
+        return to_instrument
 
     def _check_and_fallback_unavailable(self, sheet: SheetExecutionState, job_id: str) -> bool:
         """Check if the sheet's current instrument is unavailable.
@@ -2838,17 +2843,21 @@ class BatonCore:
                             continue
                     # If the sheet has fallback instruments, advance to fallback
                     if sheet.has_fallback_available:
+                        from_instrument = sheet.instrument_name or ""
                         fallback_name = sheet.advance_fallback(
                             reason="rate_limit",
                         )
                         if fallback_name is not None:
                             self._ensure_instrument_registered(fallback_name)
                             sheet.status = BatonSheetStatus.PENDING
+                            # The moved sheet's own job: the sheets of several
+                            # jobs share the instrument that reported the limit.
                             _logger.info(
                                 "baton.rate_limit.fallback_advanced",
                                 extra={
-                                    "job_id": event.job_id,
+                                    "job_id": job.job_id,
                                     SHEET_NUM_KEY: sheet.sheet_num,
+                                    "from_instrument": from_instrument,
                                     "fallback_instrument": fallback_name,
                                 },
                             )

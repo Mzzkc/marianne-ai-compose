@@ -305,6 +305,66 @@ def _route_available(
     )
 
 
+def _route_blocker(
+    baton: BatonCore,
+    instrument: str,
+    model: str | None,
+    config: DispatchConfig,
+) -> str | None:
+    """Why a sheet's CURRENT route cannot be dispatched on: its skip reason, or None.
+
+    ``rate_limited`` when a hold covers the route (instrument plus model, GH #640);
+    ``circuit_breaker`` when the breaker is open or the instrument is not
+    registered. The hold is named first when both apply, as it always was.
+    """
+    if config.route_limited(instrument, model):
+        return "rate_limited"
+    if instrument in config.open_circuit_breakers or instrument not in baton._instruments:
+        return "circuit_breaker"
+    return None
+
+
+def _walk_to_available_route(
+    baton: BatonCore,
+    sheet: SheetExecutionState,
+    job_id: str,
+    config: DispatchConfig,
+) -> bool:
+    """Move a sheet to the first later chain entry that can run right now.
+
+    The one walk behind both dispatch-time reasons (a held route, GH #521; an
+    open breaker or unregistered instrument, #170). It looks ahead with
+    ``_route_available``, which asks of every entry the same three things
+    (profile loaded, not rate-limited for its route, breaker closed), and only
+    then moves: entries that cannot run are stepped over, each recorded with why
+    the entry it leaves cannot run. When no entry can run the sheet is not
+    touched, so its chain is whole for whichever entry becomes available first.
+    Stepping onto a route that cannot run also granted a fresh retry budget
+    (``advance_fallback`` resets it); a walk that never lands there cannot.
+
+    Returns True when the sheet moved.
+    """
+    start = sheet.current_instrument_index
+    target: int | None = None
+    for idx in range(start, len(sheet.fallback_chain)):
+        entry_config = sheet.fallback_configs[idx] if idx < len(sheet.fallback_configs) else {}
+        if _route_available(
+            baton, sheet.fallback_chain[idx], _entry_model(entry_config), config
+        ):
+            target = idx
+            break
+    if target is None:
+        return False
+    for _ in range(start, target + 1):
+        reason = (
+            "rate_limit"
+            if config.route_limited(sheet.instrument_name or "", sheet.model)
+            else "unavailable"
+        )
+        baton._advance_fallback_at_dispatch(sheet, job_id, reason)
+    return True
+
+
 def _route_full(
     instrument: str,
     model: str | None,
@@ -654,24 +714,27 @@ async def dispatch_ready(
                 )
                 continue
 
-            # Check instrument rate limit. A limit is transient, so a sheet with
-            # no fallback waits for RateLimitExpired. A sheet WITH a fallback
-            # advances to it here, the same transition _handle_rate_limit_hit
+            # Check the sheet's route: held by a rate limit, breaker open, or
+            # instrument not registered. A limit is transient, so a sheet with
+            # no runnable fallback waits for RateLimitExpired; a sheet WITH one
+            # moves to it here, the same transition _handle_rate_limit_hit
             # makes for an in-flight sheet: a reopened loop member comes back
             # on its primary (reset_for_flow rewinds the chain) and would
             # otherwise wait out the whole limit while its fallbacks sit idle
             # (GH #521: a day-long quota timer, three idle seats).
             #
+            # One walk serves both reasons and moves only onto a route that
+            # can run now (_route_available), so a chain that cannot run is not
+            # consumed and the skip names the route that blocked the sheet.
             # The hold is on the route, instrument plus model (GH #640): another
             # model on the same instrument is a different route, and a chain may
             # name it as its next entry.
             capacity_checked_route = model_key
-            if config.route_limited(instrument, sheet.model):
-                advanced_to = baton._advance_rate_limited_sheet(sheet, job_id, config)
-                if advanced_to is not None:
-                    instrument = advanced_to
-                else:
+            blocker = _route_blocker(baton, instrument, sheet.model, config)
+            if blocker is not None:
+                if _walk_to_available_route(baton, sheet, job_id, config):
                     instrument = sheet.instrument_name or ""
+                elif blocker == "rate_limited":
                     _logger.info(
                         "dispatch.skip.rate_limited",
                         extra={
@@ -691,34 +754,6 @@ async def dispatch_ready(
                         details=_held_route(config, instrument, sheet.model),
                     )
                     continue
-
-            # Check instrument availability — try fallback chain when
-            # circuit breaker is OPEN or instrument is unregistered.
-            # Loop to handle chains where multiple fallbacks are also
-            # unavailable (e.g., claude-code→gemini-cli→ollama when
-            # both claude-code and gemini-cli are OPEN).
-            _skipped = False
-            while (
-                instrument in config.open_circuit_breakers
-                or instrument not in baton._instruments
-            ):
-                if baton._check_and_fallback_unavailable(sheet, job_id):
-                    instrument = sheet.instrument_name or ""
-                    # Check if the new route is rate-limited
-                    if config.route_limited(instrument, sheet.model):
-                        _record_dispatch_block(
-                            result,
-                            job_id=job_id,
-                            sheet=sheet,
-                            reason="rate_limited",
-                            skip_key="rate_limited:" + route_label(
-                                instrument, config.held_model(instrument, sheet.model)
-                            ),
-                            details=_held_route(config, instrument, sheet.model),
-                        )
-                        _skipped = True
-                        break
-                    # Loop continues to check the new instrument
                 else:
                     _record_dispatch_block(
                         result,
@@ -728,7 +763,6 @@ async def dispatch_ready(
                         skip_key=f"circuit_breaker:{instrument}",
                         details={"instrument": instrument},
                     )
-                    _skipped = True
                     _logger.warning(
                         "baton.dispatch.all_instruments_circuit_broken",
                         extra={
@@ -737,9 +771,7 @@ async def dispatch_ready(
                             "instrument": instrument,
                         },
                     )
-                    break
-            if _skipped:
-                continue
+                    continue
             # The sheet may have moved, past a rate limit or an open breaker.
             # Its new route's capacity was never checked, and the slot it takes
             # must be counted against the route it runs on.

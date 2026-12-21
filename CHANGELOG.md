@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A sheet whose route cannot run is moved only onto one that can, and a
+  chain that cannot run is no longer used up (GH #521 follow-up).** At
+  dispatch two walks moved a sheet along its fallback chain, one for a held
+  route and one for an open circuit breaker, and neither asked whether the
+  entry it stepped onto could run. A chain whose every entry was
+  rate-limited was walked to its last entry and spent, so clearing the first
+  entry alone then dispatched nothing; a rate-limited sheet could be moved
+  onto an instrument whose breaker was open, or whose profile was not
+  loaded, and given a fresh retry budget there; a sheet on an open breaker
+  was moved onto a rate-limited instrument and stopped, while a healthy
+  later entry sat idle; and the skip named the instrument the sheet had
+  left. One walk now serves both: it moves a sheet only onto the first later
+  entry whose profile is loaded, whose route (instrument plus model) is not
+  held and whose breaker is closed, stepping over the rest. If no entry can
+  run the sheet stays where it was with its chain intact, and its skip and
+  `mzt status` name the sheet's own route that blocked it. The in-flight
+  `baton.rate_limit.fallback_advanced` log line also carried the job id of
+  the sheet that reported the limit for every sheet it moved; it now names
+  the moved sheet's own job and the instrument it left.
 - **A rate-limit hold is no longer cut short (GH #644).** Every sheet in
   flight on a route reports the same limit with the wait its own output
   stated, and the conductor let the latest report win: a 60 second guess cut
