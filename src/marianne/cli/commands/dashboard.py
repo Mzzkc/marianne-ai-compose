@@ -31,6 +31,7 @@ from rich.panel import Panel
 
 from marianne import __version__
 
+from ..helpers import removed_workspace_option
 from ..output import console
 
 # =============================================================================
@@ -41,12 +42,7 @@ from ..output import console
 def dashboard(
     port: int = typer.Option(8000, "--port", "-p", help="Port to run dashboard on"),
     host: str = typer.Option("127.0.0.1", "--host", help="Host to bind to"),
-    workspace: Path | None = typer.Option(
-        None,
-        "--workspace",
-        "-w",
-        help="Workspace directory for job state (defaults to current directory)",
-    ),
+    _workspace: Path | None = removed_workspace_option("dashboard"),
     reload: bool = typer.Option(
         False,
         "--reload",
@@ -64,7 +60,6 @@ def dashboard(
         mzt dashboard                    # Start on localhost:8000
         mzt dashboard --port 3000        # Custom port
         mzt dashboard --host 0.0.0.0     # Allow external connections
-        mzt dashboard --workspace ./runs # Use specific state directory
     """
     try:
         import uvicorn

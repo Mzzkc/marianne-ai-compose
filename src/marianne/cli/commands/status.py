@@ -2,7 +2,7 @@
 
 This module implements job status display commands:
 - `mzt status <job-id>` - Show detailed status for a specific job
-- `mzt list` (list_jobs) - List all jobs in the workspace
+- `mzt list` (list_jobs) - List scores from the conductor
 
 ★ Insight ─────────────────────────────────────
 1. **Dual output modes**: Both JSON and Rich output are supported for all
@@ -61,6 +61,7 @@ from marianne.daemon.types import JobDeadlineStatus, ScheduleStatus
 from ..helpers import (
     ErrorMessages,
     get_last_activity_time,
+    removed_workspace_option,
     report_daemon_access_denied,
     report_daemon_route_error,
     require_conductor,
@@ -263,20 +264,14 @@ def list_jobs(
         "--json",
         help="Output as JSON array for machine parsing",
     ),
-    workspace: Path | None = typer.Option(
-        None,
-        "--workspace",
-        "-w",
-        help="Reserved for future per-workspace filtering.",
-        hidden=True,
-    ),
+    _workspace: Path | None = removed_workspace_option("list"),
 ) -> None:
     """List scores from the conductor.
 
     By default shows only active scores (queued, running, paused).
     Use --all to include completed, failed, and cancelled scores.
     """
-    asyncio.run(_list_jobs(all_jobs, status_filter, limit, workspace, json_output))
+    asyncio.run(_list_jobs(all_jobs, status_filter, limit, json_output))
 
 
 # =============================================================================
@@ -698,13 +693,10 @@ async def _list_jobs(
     all_jobs: bool,
     status_filter: str | None,
     limit: int,
-    workspace: Path | None,
     json_output: bool = False,
 ) -> None:
     """List jobs from the daemon's persistent registry."""
     from marianne.daemon.detect import try_daemon_route
-
-    _ = workspace  # Reserved for future per-workspace filtering
 
     try:
         routed, result = await try_daemon_route("job.list", {})

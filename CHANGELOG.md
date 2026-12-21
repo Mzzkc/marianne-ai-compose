@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **`mzt list` and `mzt dashboard` no longer accept `--workspace` / `-w`
+  (CUT5).** The option was deprecated twice and never removed, and neither
+  command ever read it: `mzt list` discarded the path and `mzt dashboard`
+  never passed it on, so a value changed nothing the command did or printed.
+  Passing it now exits with a usage error that says what to do:
+  `--workspace was removed; mzt list needs no workspace.` Drop the option
+  from any script that still passes it. `run`, `logs`, `diagnose`,
+  `remediate`, `verdict`, `compile` and `mcp` still use the path for real
+  work and keep it.
+
 ### Fixed
 
 - **A sheet whose route cannot run is moved only onto one that can, and a

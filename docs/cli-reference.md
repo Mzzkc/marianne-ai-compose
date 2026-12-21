@@ -534,6 +534,8 @@ By default shows active score runs (queued, running, paused). Use `--all` to inc
 | `--limit` | `-l` | 20 | Maximum number of terminal (completed/failed/cancelled) score runs to display. Live runs (queued, running, paused) are always all shown; the footer names how many older terminal runs were hidden |
 | `--json` | | false | Output as JSON array for machine parsing |
 
+`mzt list` takes no workspace option. Passing `--workspace` or `-w` exits with `--workspace was removed; mzt list needs no workspace.`; `mzt dashboard` answers the same way.
+
 #### Examples
 
 ```bash
@@ -1404,7 +1406,6 @@ page meant to be exposed on a public hostname.
 |--------|-------|---------|-------------|
 | `--port` | `-p` | 8000 | Port to run dashboard on |
 | `--host` | | `127.0.0.1` | Host to bind to. A non-loopback host with `MZT_AUTH_MODE` still `localhost_only` (or `api_key` with no keys / the localhost bypass on) prints a red **Exposed bind** panel before the server starts: the listener would answer every interface and refuse every non-local client, or let a proxy skip the key check. The bind still happens; the warning is the operator's cue (GH #387). |
-| `--workspace` | `-w` | `.` | Workspace directory for job state |
 | `--reload` | `-r` | false | Enable auto-reload for development |
 
 #### Examples

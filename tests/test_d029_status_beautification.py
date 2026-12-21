@@ -305,7 +305,7 @@ class TestListBeautification:
             patch("marianne.cli.commands.status.console") as mock_console,
         ):
             mock_route.return_value = (True, mock_jobs)
-            asyncio.run(_list_jobs(True, None, 20, None, False))
+            asyncio.run(_list_jobs(True, None, 20, False))
             output = _collect_printed_text(mock_console)
             # Should show progress info — percentage or fraction
             assert "my-score" in output
@@ -331,7 +331,7 @@ class TestListBeautification:
             patch("marianne.cli.commands.status.console") as mock_console,
         ):
             mock_route.return_value = (True, mock_jobs)
-            asyncio.run(_list_jobs(True, None, 20, None, False))
+            asyncio.run(_list_jobs(True, None, 20, False))
             output = _collect_printed_text(mock_console)
             # The full long path should NOT appear
             assert "/very/long/absolute/path/to/some/workspace/directory" not in output
@@ -356,7 +356,7 @@ class TestListBeautification:
             patch("marianne.cli.commands.status.console") as mock_console,
         ):
             mock_route.return_value = (True, mock_jobs)
-            asyncio.run(_list_jobs(True, None, 20, None, False))
+            asyncio.run(_list_jobs(True, None, 20, False))
             output = _collect_printed_text(mock_console)
             # Should have relative time
             assert "ago" in output or "1h" in output

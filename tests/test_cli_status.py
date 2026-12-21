@@ -122,7 +122,7 @@ async def test_default_list_keeps_terminal_job_with_live_recurrence_visible(
     )
 
     with console.capture() as capture:
-        await _list_jobs(False, None, 20, None, False)
+        await _list_jobs(False, None, 20, False)
 
     rendered = capture.get()
     assert "recurring-job [recurring]" in rendered
@@ -296,13 +296,13 @@ async def test_list_never_pages_out_a_live_score(monkeypatch: pytest.MonkeyPatch
         AsyncMock(return_value=(True, live + done)),
     )
     with console.capture() as capture:
-        await _list_jobs(False, None, 20, None, False)
+        await _list_jobs(False, None, 20, False)
     rendered = capture.get()
     assert rendered.count("RUNNING") == 25
     assert "25 score(s)" in rendered
 
     with console.capture() as capture:
-        await _list_jobs(True, None, 20, None, False)
+        await _list_jobs(True, None, 20, False)
     rendered = capture.get()
     assert rendered.count("RUNNING") == 25
     assert rendered.count("COMPLETED") == 20

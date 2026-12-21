@@ -68,6 +68,32 @@ def conductor_socket_present() -> bool:
         return False
 
 
+def removed_workspace_option(command: str) -> Any:
+    """The ``--workspace``/``-w`` option of a command that never read it (CUT5).
+
+    The option was deprecated twice and never removed: ``mzt list`` and
+    ``mzt dashboard`` accepted a path and ignored it. A user or script that
+    still passes it is told so, instead of being silently accepted. Hidden
+    from help; the value is never handed to the command.
+    """
+
+    def _refuse(value: Path | None) -> None:
+        if value is not None:
+            raise typer.BadParameter(
+                f"--workspace was removed; mzt {command} needs no workspace."
+            )
+
+    return typer.Option(
+        None,
+        "--workspace",
+        "-w",
+        hidden=True,
+        expose_value=False,
+        callback=_refuse,
+        help="Removed: this command needs no workspace.",
+    )
+
+
 BUSY_HINTS = [
     "Do not start or restart it: wait for host I/O pressure to clear "
     "(cat /proc/pressure/io) and retry a read-only command.",

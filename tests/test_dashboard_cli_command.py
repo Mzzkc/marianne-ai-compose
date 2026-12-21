@@ -60,7 +60,7 @@ class TestDashboardCreateAppInvocation:
             patch("marianne.dashboard.create_app", mock_create_app),
         ):
             modules.setitem(sys.modules, "uvicorn", mock_uvicorn)
-            runner.invoke(_app, ["dashboard", "--workspace", str(tmp_path)])
+            runner.invoke(_app, ["dashboard"])
 
         mock_create_app.assert_called_once()
         call_kwargs = mock_create_app.call_args
@@ -83,7 +83,7 @@ class TestDashboardKeyboardInterrupt:
             patch("marianne.dashboard.create_app", mock_create_app),
         ):
             modules.setitem(sys.modules, "uvicorn", mock_uvicorn)
-            result = runner.invoke(_app, ["dashboard", "--workspace", str(tmp_path)])
+            result = runner.invoke(_app, ["dashboard"])
 
         # Should exit cleanly (0) after catching KeyboardInterrupt
         assert result.exit_code == 0
@@ -125,8 +125,6 @@ class TestDashboardCustomOptions:
                     "9999",
                     "--host",
                     "0.0.0.0",
-                    "--workspace",
-                    str(tmp_path),
                 ],
             )
 
@@ -148,7 +146,7 @@ class TestExposedBindWarning:
         ):
             modules.setitem(sys.modules, "uvicorn", mock_uvicorn)
             result = runner.invoke(
-                _app, ["dashboard", "--host", host, "--workspace", str(tmp_path)],
+                _app, ["dashboard", "--host", host],
                 env={"COLUMNS": "200"},
             )
         assert result.exit_code == 0, result.output

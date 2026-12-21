@@ -647,7 +647,7 @@ class TestAllCLICommandsFunctional:
 
         with pytest.MonkeyPatch.context() as modules:
             modules.setitem(sys.modules, "uvicorn", mock_uvicorn)
-            result = runner.invoke(app, ["dashboard", "--workspace", str(tmp_path)])
+            result = runner.invoke(app, ["dashboard"])
             assert result.exit_code == 0
             assert "Marianne Dashboard" in result.stdout
 

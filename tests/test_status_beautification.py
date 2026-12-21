@@ -292,7 +292,7 @@ class TestBeautifiedListDisplay:
             ),
             patch("marianne.cli.commands.status.console", test_console),
         ):
-            asyncio.run(_list_jobs(True, None, 20, None, False))
+            asyncio.run(_list_jobs(True, None, 20, False))
 
         output = buf.getvalue()
         # Should show the job and its status
@@ -325,7 +325,7 @@ class TestBeautifiedListDisplay:
             ),
             patch("marianne.cli.commands.status.console", test_console),
         ):
-            asyncio.run(_list_jobs(False, None, 20, None, False))
+            asyncio.run(_list_jobs(False, None, 20, False))
 
         output = buf.getvalue()
         # Real score should appear, test artifact should not
@@ -356,7 +356,7 @@ class TestBeautifiedListDisplay:
             ),
             patch("marianne.cli.commands.status.console", test_console),
         ):
-            asyncio.run(_list_jobs(True, None, 20, None, False))
+            asyncio.run(_list_jobs(True, None, 20, False))
 
         output = buf.getvalue()
         # Should show relative time like "2h ago" not raw UTC timestamp

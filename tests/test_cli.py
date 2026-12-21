@@ -763,7 +763,7 @@ class TestDashboardCommand:
 
         with pytest.MonkeyPatch.context() as modules:
             modules.setitem(sys.modules, "uvicorn", mock_uvicorn)
-            result = runner.invoke(app, ["dashboard", "--workspace", str(tmp_path)])
+            result = runner.invoke(app, ["dashboard"])
 
             assert result.exit_code == 0
             assert "Marianne Dashboard" in result.stdout
@@ -780,7 +780,7 @@ class TestDashboardCommand:
         with pytest.MonkeyPatch.context() as modules:
             modules.setitem(sys.modules, "uvicorn", mock_uvicorn)
             result = runner.invoke(
-                app, ["dashboard", "--port", "3000", "--workspace", str(tmp_path)]
+                app, ["dashboard", "--port", "3000"]
             )
 
             assert result.exit_code == 0
@@ -796,14 +796,14 @@ class TestDashboardCommand:
         with pytest.MonkeyPatch.context() as modules:
             modules.setitem(sys.modules, "uvicorn", mock_uvicorn)
             result = runner.invoke(
-                app, ["dashboard", "--host", "0.0.0.0", "--workspace", str(tmp_path)]
+                app, ["dashboard", "--host", "0.0.0.0"]
             )
 
             assert result.exit_code == 0
             assert "http://0.0.0.0:8000" in result.stdout
 
     def test_dashboard_starts_with_workspace_option(self, tmp_path: Path) -> None:
-        """Test dashboard accepts --workspace and starts successfully."""
+        """Test dashboard starts successfully (it no longer takes --workspace)."""
         import sys
 
         mock_uvicorn = AsyncMock()
@@ -811,7 +811,7 @@ class TestDashboardCommand:
 
         with pytest.MonkeyPatch.context() as modules:
             modules.setitem(sys.modules, "uvicorn", mock_uvicorn)
-            result = runner.invoke(app, ["dashboard", "--workspace", str(tmp_path)])
+            result = runner.invoke(app, ["dashboard"])
 
             assert result.exit_code == 0
             assert "Marianne Dashboard" in result.stdout
@@ -825,7 +825,7 @@ class TestDashboardCommand:
 
         with pytest.MonkeyPatch.context() as modules:
             modules.setitem(sys.modules, "uvicorn", mock_uvicorn)
-            result = runner.invoke(app, ["dashboard", "--workspace", str(tmp_path)])
+            result = runner.invoke(app, ["dashboard"])
 
             assert result.exit_code == 0
             assert "/docs" in result.stdout
@@ -841,7 +841,7 @@ class TestDashboardCommand:
         with pytest.MonkeyPatch.context() as modules:
             modules.setitem(sys.modules, "uvicorn", mock_uvicorn)
             result = runner.invoke(
-                app, ["dashboard", "--workspace", str(tmp_path), "--port", "9000"]
+                app, ["dashboard", "--port", "9000"]
             )
 
             assert result.exit_code == 0
