@@ -10,6 +10,7 @@ These tests define the success criteria for F-502 implementation.
 Expected to FAIL (RED) until implementation is complete.
 """
 
+import click
 from typer.testing import CliRunner
 
 from marianne.cli import app
@@ -136,6 +137,6 @@ class TestStatusCommand:
         result = runner.invoke(app, ["status", "test-job", "--workspace", "/tmp/test"])
 
         assert result.exit_code != 0
-        assert "--workspace was removed" in result.output, (
+        assert "--workspace was removed" in click.unstyle(result.output), (
             f"Expected parameter rejection, got: {result.output}"
         )

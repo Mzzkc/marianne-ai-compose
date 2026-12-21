@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+import click
 import pytest
 from typer.testing import CliRunner
 
@@ -585,7 +586,7 @@ class TestStatusCommand:
 
         result = runner.invoke(app, ["status", "some-job", "--workspace", str(fake_workspace)])
         assert result.exit_code == 2
-        assert "--workspace was removed" in result.output
+        assert "--workspace was removed" in click.unstyle(result.output)
 
 
 class TestResumeCommand:
