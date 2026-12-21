@@ -43,7 +43,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `mzt recover` held only the waiting sheet, so a sibling sheet ran while the
   decision was still owed. The rebuilt job now holds as the live job did, and
   `mzt resolve` releases it. A recurring score's tick stays wall-clock and is
-  never shown as not charged.
+  never shown as not charged. **What this means for a job left waiting:**
+  `job_timeout_seconds` was the only thing that ever ended a job waiting at
+  FERMATA (`escalation_response_timeout_seconds` has no runtime reader), so
+  now nothing does. Such a job waits until someone runs `mzt resolve` or
+  `mzt cancel`, and holds a job slot (`max_concurrent_jobs`) while it waits,
+  as a paused job does. `mzt status` says so on the line it prints.
 
 - **A rate-limit hold is no longer cut short (GH #644).** Every sheet in
   flight on a route reports the same limit with the wait its own output

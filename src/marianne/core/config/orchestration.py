@@ -111,8 +111,9 @@ class ConductorPreferences(BaseModel):
         default=300.0,
         gt=0,
         description="Reserved: no runtime reader yet (V327 warns when set). "
-        "Maximum time to wait for conductor's escalation response. "
-        "After timeout, escalation defaults to abort (safe default).",
+        "It does not bound a FERMATA wait: nothing times out a job waiting "
+        "for a composer decision, which waits until `mzt resolve` or "
+        "`mzt cancel`.",
     )
     auto_retry_on_transient_errors: bool = Field(
         default=True,

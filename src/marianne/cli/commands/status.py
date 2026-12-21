@@ -918,6 +918,13 @@ _CHARGE_HELD_LABELS = {
     "composer_decision": "waiting for a composer decision",
 }
 
+# What to do about a stopped charge that nothing ends on its own.
+_CHARGE_HELD_HINTS = {
+    "composer_decision": (
+        "resolve it with `mzt resolve`, or `mzt cancel`; nothing times the wait out"
+    ),
+}
+
 
 def _render_deadline_status(deadline: dict[str, Any]) -> None:
     """Say so when the job timeout is not being charged (GH #641, GH #504).
@@ -936,7 +943,9 @@ def _render_deadline_status(deadline: dict[str, Any]) -> None:
     )
     # A newer conductor may name a reason this CLI has no label for; print it
     # as written, never as markup.
-    console.print(f"\n  Job timeout: not charged while {escape(label)}{left}")
+    hint = _CHARGE_HELD_HINTS.get(str(held_by))
+    hint_text = f" ({hint})" if hint else ""
+    console.print(f"\n  Job timeout: not charged while {escape(label)}{left}{hint_text}")
 
 
 def _render_schedule_status(schedule: dict[str, Any]) -> None:

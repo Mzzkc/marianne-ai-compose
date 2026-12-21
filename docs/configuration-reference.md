@@ -1312,7 +1312,7 @@ Identifies who (or what) is conducting the job. Affects escalation behavior and 
 | Field | Type | Default | Constraints | Description |
 |-------|------|---------|-------------|-------------|
 | `prefer_minimal_output` | `bool` | `false` | | Reserved: no runtime reader (V327 warns when set). Reduce console output verbosity |
-| `escalation_response_timeout_seconds` | `float` | `300.0` | `> 0` | Reserved: no runtime reader (V327 warns when set). Maximum time to wait for escalation response (defaults to abort after timeout) |
+| `escalation_response_timeout_seconds` | `float` | `300.0` | `> 0` | Reserved: no runtime reader (V327 warns when set). It does not bound a FERMATA wait: nothing times a job waiting for a composer decision out, and it waits until `mzt resolve` or `mzt cancel`. |
 | `auto_retry_on_transient_errors` | `bool` | `true` | | Reserved: no runtime reader (V327 warns when set). Automatically retry transient errors before escalating |
 | `notification_channels` | `list[str]` | `[]` | | Reserved: no runtime reader (V327 warns when set). Preferred notification channels. Empty = use job-level settings. |
 
@@ -1860,7 +1860,7 @@ These are the fields most users will configure:
 |-------|------|---------|-------------|-------------|
 | `max_concurrent_jobs` | `int` | `15` | `1–50` | Maximum jobs executing simultaneously |
 | `log_level` | `"debug" \| "info" \| "warning" \| "error"` | `"info"` | | Daemon log level |
-| `job_timeout_seconds` | `float` | `86400.0` | `>= 60` | Maximum accumulated RUNNING time per score (24 hours default); pause, conductor downtime, waiting out a rate limit and waiting for a composer to resolve a FERMATA do not spend it. |
+| `job_timeout_seconds` | `float` | `86400.0` | `>= 60` | Maximum accumulated RUNNING time per score (24 hours default); pause, conductor downtime, waiting out a rate limit and waiting for a composer to resolve a FERMATA do not spend it; nothing times a FERMATA wait out, so that job waits (holding a `max_concurrent_jobs` slot) until `mzt resolve` or `mzt cancel`. |
 | `learning.enabled` | `bool` | `true` | | Semantic learning on/off |
 | `learning.instrument` | `str` | `"claude-code"` | | Which instrument powers semantic analysis |
 | `profiler.enabled` | `bool` | `true` | | Resource monitoring on/off |
@@ -2114,7 +2114,11 @@ time, downtime, time a one-shot job can do nothing until a rate limit ends,
 and time it waits for a composer to resolve a FERMATA do not consume it
 (`mzt status` says "Job timeout: not charged while waiting for a rate limit"
 or "... while waiting for a composer decision"; `--json` carries
-`deadline.charge_held_by`, `rate_limit` or `composer_decision`). A recurring
+`deadline.charge_held_by`, `rate_limit` or `composer_decision`). A job
+waiting for a composer decision has no other limit: nothing times the wait
+out, so it waits until someone runs `mzt resolve` or `mzt cancel`, and it
+holds a job slot (`max_concurrent_jobs`) while it waits, as a paused job
+does. A recurring
 score's tick is wall-clock throughout. Status diagnostics include the
 schedule's last due/run/outcome, next due, and deadline evidence.
 

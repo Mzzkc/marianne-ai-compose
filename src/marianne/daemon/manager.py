@@ -375,7 +375,7 @@ class JobMeta:
     held_since: float | None = field(default=None, repr=False)
     held_by: str | None = field(default=None, repr=False)
     held_seconds: float = field(default=0.0, repr=False)
-    hold_unreadable_logged: bool = field(default=False, repr=False)
+    hold_unreadable_logged: set[str] = field(default_factory=set, repr=False)
     max_wall_seconds: float | None = None
     wall_deadline_at: float | None = None
     terminal_reason: str | None = None
@@ -6259,6 +6259,13 @@ class JobManager:
         ("composer_decision", "is_job_held_for_composer"),
     )
 
+    #: The log event for a hold question the baton could not answer. The
+    #: rate-limit name predates the second reason; operators may match on it.
+    _HOLD_UNREADABLE_EVENTS: ClassVar[dict[str, str]] = {
+        "rate_limit": "job.rate_limit_hold_unreadable",
+        "composer_decision": "job.composer_hold_unreadable",
+    }
+
     def _read_hold(self, job_id: str, meta: JobMeta) -> str | None:
         """Why the baton says the job can do nothing now, or None when it can."""
         adapter = self._baton_adapter
@@ -6267,17 +6274,21 @@ class JobManager:
         # bound ignores them. Its charge never stops, so status never says so.
         if adapter is None or meta.wall_deadline_at is not None:
             return None
-        for reason, question in self._HOLD_REASONS:
+        for reason, question_name in self._HOLD_REASONS:
+            question = getattr(adapter, question_name, None)
+            if question is None:
+                # An adapter that cannot be asked this question has no such hold.
+                continue
             try:
                 # ``is True``: a test double that answers with a mock is not a hold.
-                if getattr(adapter, question)(job_id) is True:
+                if question(job_id) is True:
                     return reason
             except Exception:  # noqa: BLE001 — the ceiling must keep working; unknown reads as not held
-                # Once per job: the watchdog samples every few seconds.
-                if not meta.hold_unreadable_logged:
-                    meta.hold_unreadable_logged = True
+                # Once per job and reason: the watchdog samples every few seconds.
+                if reason not in meta.hold_unreadable_logged:
+                    meta.hold_unreadable_logged.add(reason)
                     _logger.warning(
-                        "job.rate_limit_hold_unreadable",
+                        self._HOLD_UNREADABLE_EVENTS[reason],
                         job_id=job_id,
                         reason=reason,
                         exc_info=True,

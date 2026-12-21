@@ -118,6 +118,25 @@ def test_a_job_the_operator_paused_is_not_held_for_the_composer() -> None:
     assert baton.is_job_held_for_composer("held") is False
 
 
+def test_a_job_whose_flow_is_busy_is_not_held() -> None:
+    """A flow still deciding (facts awaited) can move the job: it is not waiting on a person."""
+    from marianne.core.flow_state import FlowState, LoopRunState
+    from marianne.daemon.baton.flow import FlowEngine, FlowPlan
+
+    baton = _baton({1: _sheet(1), 2: _sheet(2)})
+    _hold(baton)
+    flow = FlowEngine("held", FlowPlan({}, {}, {}), FlowState())
+    flow.state.loops["1-2"] = LoopRunState(span="1-2", index_name="i", phase="awaiting_facts")
+    baton._jobs["held"].flow = flow
+    assert flow.busy() is True
+
+    assert baton.is_job_held_for_composer("held") is False
+
+    flow.state.loops["1-2"].phase = "running"
+    assert flow.busy() is False
+    assert baton.is_job_held_for_composer("held") is True
+
+
 def test_unknown_job_is_not_held() -> None:
     assert BatonCore().is_job_held_for_composer("no-such-job") is False
 
@@ -429,6 +448,65 @@ def test_a_baton_that_cannot_answer_about_the_composer_leaves_the_job_charged(
     assert manager_charge(meta, clock.value) == pytest.approx(40.0)
 
 
+def test_an_answer_that_is_not_a_bool_is_not_a_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A test double that answers with a mock is not a hold: only ``True`` is."""
+    from unittest.mock import MagicMock
+
+    clock = MutableClock()
+    manager = _manager(tmp_path, clock, 100.0, monkeypatch)
+    manager._baton_adapter = MagicMock()
+    meta = JobMeta(
+        job_id="held",
+        config_path=tmp_path / "s.yaml",
+        workspace=tmp_path / "w",
+        status=DaemonJobStatus.RUNNING,
+        running_started_at=clock.value,
+    )
+
+    manager._sample_rate_limit_hold("held", meta, clock.value)
+    clock.value += 40.0
+
+    assert meta.held_since is None
+    assert manager_charge(meta, clock.value) == pytest.approx(40.0)
+
+
+def test_each_unreadable_hold_question_is_logged_once_per_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A broken composer question is logged even after the rate-limit question failed first."""
+    from marianne.daemon import manager as manager_module
+
+    clock = MutableClock()
+    manager = _manager(tmp_path, clock, 100.0, monkeypatch)
+    adapter = _Adapter()
+
+    def broken(job_id: str) -> bool:
+        raise RuntimeError("baton state unreadable")
+
+    adapter.is_job_held_by_rate_limit = broken  # type: ignore[method-assign]
+    adapter.is_job_held_for_composer = broken  # type: ignore[method-assign]
+    manager._baton_adapter = adapter  # type: ignore[assignment]
+    meta = JobMeta(
+        job_id="held",
+        config_path=tmp_path / "s.yaml",
+        workspace=tmp_path / "w",
+        status=DaemonJobStatus.RUNNING,
+        running_started_at=clock.value,
+    )
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        manager_module._logger, "warning", lambda event, **kw: warnings.append(event)
+    )
+
+    for _ in range(5):
+        manager._sample_rate_limit_hold("held", meta, clock.value)
+
+    assert warnings == ["job.rate_limit_hold_unreadable", "job.composer_hold_unreadable"]
+    assert meta.held_since is None
+
+
 # ---------------------------------------------------------------------------
 # mzt status says so in words
 # ---------------------------------------------------------------------------
@@ -489,3 +567,20 @@ def test_status_without_a_checkpoint_says_the_job_timeout_waits_for_the_composer
     text = " ".join(_mzt_status(meta).split())
 
     assert "Job timeout: not charged while waiting for a composer decision" in text
+
+
+def test_status_says_what_to_do_about_a_wait_for_the_composer() -> None:
+    """Nothing times the wait out: the line names the two ways it ends."""
+    text = " ".join(_mzt_status(_status_result("composer_decision")).split())
+
+    assert "`mzt resolve`" in text
+    assert "`mzt cancel`" in text
+    assert "nothing times" in text
+
+
+def test_status_gives_no_instruction_for_a_rate_limit_wait() -> None:
+    """A rate limit ends on its own; the instruction belongs to the composer wait only."""
+    text = " ".join(_mzt_status(_status_result("rate_limit")).split())
+
+    assert "mzt resolve" not in text
+    assert "mzt cancel" not in text
