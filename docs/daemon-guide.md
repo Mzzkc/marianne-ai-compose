@@ -95,7 +95,7 @@ The conductor is composed of several layers:
 
 - **DaemonProcess** — Owns the lifecycle. In background mode, performs a classic double-fork to detach from the terminal. Installs signal handlers for SIGTERM and SIGINT.
 - **DaemonServer** — Listens on a Unix domain socket. Each client connection is handled as an asyncio task. Messages are newline-delimited JSON (NDJSON), each containing a JSON-RPC 2.0 request or response.
-- **JobManager** — Tracks jobs as `asyncio.Task` instances. Uses a `Semaphore` to enforce the `max_concurrent_jobs` limit. Jobs whose accumulated RUNNING time exceeds `job_timeout_seconds` are cancelled; a pause or a FERMATA hold does not spend that budget (GH #504).
+- **JobManager** — Tracks jobs as `asyncio.Task` instances. Uses a `Semaphore` to enforce the `max_concurrent_jobs` limit. Jobs whose accumulated RUNNING time exceeds `job_timeout_seconds` are cancelled; a pause or a FERMATA hold does not spend that budget (GH #504); a FERMATA wait where nothing else of the job is running stops the charge while the job stays RUNNING.
 - **JobService** — Decoupled execution engine (no CLI dependencies). Handles the full run/resume/pause/status lifecycle for individual jobs.
 - **JobRegistry** — SQLite-backed persistent storage. Survives conductor restarts. On startup, orphaned jobs (status `queued` or `running` from a previous conductor) are marked as `failed`. Shares the state database with the schedule registry on separate connections: its writes wait up to 30 s for another writer (`JobRegistry.DEFAULT_BUSY_TIMEOUT_SECONDS`), and the schedule registry advances its custody witness before taking the writer lock, so a custody fsync never holds the lock (GH #506).
 - **RecurrenceController + ScheduleRegistry** — Source-owned recurring YAML declarations are projected into the same SQLite state database. The controller arms `CronTick` events through Baton's TimerWheel, leases each `(schedule_id, due_at)` before normal child admission, rereads the source before dispatch, and restores one next or latest action after restart. A missing, changed, or corrupt declaration is removed/replaced/disabled loudly rather than replayed.
@@ -217,7 +217,7 @@ definition the conductor never read is refused at submit with both paths named
 |-------|------|---------|-------------|
 | `max_concurrent_jobs` | `int` | `15` | Max simultaneous jobs (1–50) |
 | `log_level` | `str` | `"info"` | One of: `debug`, `info`, `warning`, `error` |
-| `job_timeout_seconds` | `float` | `86400.0` | Max accumulated RUNNING time per job (24 hours); PAUSED and FERMATA holds (GH #504) and, for a one-shot job, time with nothing to do until a rate limit ends (GH #641) are not charged |
+| `job_timeout_seconds` | `float` | `86400.0` | Max accumulated RUNNING time per job (24 hours); PAUSED and FERMATA holds (GH #504), including a RUNNING job with nothing to do but wait for a composer to resolve a FERMATA, and, for a one-shot job, time with nothing to do until a rate limit ends (GH #641) are not charged |
 | `learning.enabled` | `bool` | `true` | Semantic learning on/off |
 | `profiler.enabled` | `bool` | `true` | Resource monitoring on/off |
 
@@ -677,8 +677,9 @@ mzt resolve <job_id> <sheet_num> <decision>   # retry | skip | accept | fail
 
 or create a marker file under the job workspace
 (`markers/fermata/<job_id>/sheet-<N>.<decision>`). FERMATA state survives
-conductor restarts; the run's escalation/healing settings are inherited on
-resume.
+conductor restarts, and so does the hold on the job's other sheets: a recovered
+job with a sheet at FERMATA dispatches nothing until it is resolved. The run's
+escalation/healing settings are inherited on resume.
 
 ### Orphan Recovery on Restart
 

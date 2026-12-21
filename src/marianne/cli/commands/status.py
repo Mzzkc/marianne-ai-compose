@@ -913,11 +913,14 @@ def _public_deadline(raw: object) -> dict[str, Any] | None:
 
 
 # Why the conductor's RUNNING budget is not being charged, in the reader's words.
-_CHARGE_HELD_LABELS = {"rate_limit": "waiting for a rate limit"}
+_CHARGE_HELD_LABELS = {
+    "rate_limit": "waiting for a rate limit",
+    "composer_decision": "waiting for a composer decision",
+}
 
 
 def _render_deadline_status(deadline: dict[str, Any]) -> None:
-    """Say so when the job timeout is not being charged (GH #641).
+    """Say so when the job timeout is not being charged (GH #641, GH #504).
 
     Silent while the budget is charged: that is the ordinary case.
     """

@@ -259,7 +259,8 @@ class JobDeadlineStatus(BaseModel):
     daemon_limit_seconds: float = Field(
         description=(
             "Conductor job_timeout_seconds: a RUNNING-time budget; pauses, "
-            "downtime and time held by a rate limit do not spend it"
+            "downtime, time held by a rate limit and time held for a "
+            "composer's decision (FERMATA) do not spend it"
         ),
     )
     charge_held_by: str | None = Field(
@@ -267,7 +268,8 @@ class JobDeadlineStatus(BaseModel):
         description=(
             "Why the RUNNING budget is not being charged right now, when it is "
             "not: 'rate_limit' while the job can do nothing until a rate limit "
-            "ends. Absent while the budget is being charged."
+            "ends; 'composer_decision' while it can do nothing until a composer "
+            "resolves a FERMATA. Absent while the budget is being charged."
         ),
     )
     score_limit_seconds: float | None = Field(

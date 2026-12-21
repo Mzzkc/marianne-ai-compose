@@ -28,6 +28,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `baton.rate_limit.fallback_advanced` log line also carried the job id of
   the sheet that reported the limit for every sheet it moved; it now names
   the moved sheet's own job and the instrument it left.
+- **A job waiting for a composer's decision is no longer charged against
+  `job_timeout_seconds` (GH #504), and a recovered job keeps holding its
+  other sheets.** The budget is RUNNING time, and the job stays RUNNING while
+  a sheet waits at FERMATA, so the clock ran while a person decided and the
+  job was failed "exceeded timeout" with the decision still owed; the
+  documentation already said a FERMATA hold never spends the budget. A job
+  with a sheet at FERMATA, nothing else in flight and nothing due on a retry
+  timer is now not charged for that time, as for a rate limit. `mzt status`
+  prints "Job timeout: not charged while waiting for a composer decision" and
+  `mzt status --json` carries `deadline.charge_held_by: "composer_decision"`.
+  The second fault was in recovery: a live job holds all of its sheets while
+  one waits for the composer, but a job rebuilt after a conductor restart or
+  `mzt recover` held only the waiting sheet, so a sibling sheet ran while the
+  decision was still owed. The rebuilt job now holds as the live job did, and
+  `mzt resolve` releases it. A recurring score's tick stays wall-clock and is
+  never shown as not charged.
+
 - **A rate-limit hold is no longer cut short (GH #644).** Every sheet in
   flight on a route reports the same limit with the wait its own output
   stated, and the conductor let the latest report win: a 60 second guess cut

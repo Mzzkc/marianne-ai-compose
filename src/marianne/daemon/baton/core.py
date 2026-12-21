@@ -1914,6 +1914,34 @@ class BatonCore:
             for sheet in candidates
         )
 
+    def is_job_held_for_composer(self, job_id: str) -> bool:
+        """Whether the job can do nothing until a composer decides (GH #504).
+
+        True when the job's dispatch gate is closed by a sheet waiting at
+        FERMATA, and nothing of the job's is in flight or due on a timer of
+        its own. The conductor does not charge such a job's RUNNING budget:
+        the wait is a person's, not the job's. "In flight" is read from sheet
+        status and from the adapter's task authority, as for a rate-limit
+        hold. A pause the operator asked for is not this hold: it has its own
+        job status, and the budget is not charged there either.
+        """
+        job = self._jobs.get(job_id)
+        if job is None or not job.paused or job.user_paused:
+            return False
+        if job.flow is not None and job.flow.busy():
+            return False
+        if not any(sheet.status == BatonSheetStatus.FERMATA for sheet in job.sheets.values()):
+            return False
+        moving = (
+            BatonSheetStatus.DISPATCHED,
+            BatonSheetStatus.IN_PROGRESS,
+            BatonSheetStatus.RETRY_SCHEDULED,
+        )
+        if any(sheet.status in moving for sheet in job.sheets.values()):
+            return False
+        probe = self._active_execution_probe
+        return not (probe is not None and any(probe(job_id, num) for num in job.sheets))
+
     def is_job_complete(self, job_id: str) -> bool:
         """Check if all sheets in a job are in terminal state."""
         job = self._jobs.get(job_id)
