@@ -38,6 +38,7 @@ from marianne.validation.base import ValidationIssue, ValidationSeverity
 from marianne.validation.checks.schema import _KNOWN_TYPOS
 from marianne.validation.output_contract import apply_suppression, class_summary, structural_summary
 from marianne.validation.rendering import RenderingPreview, render_prompts_markdown
+from marianne.validation.sheets import sharing_sheets
 
 from ..helpers import configure_global_logging
 from ..output import console, output_error
@@ -208,10 +209,12 @@ def validate(
 
     # Run extended validation checks
     runner = ValidationRunner(create_default_checks())
-    issues = runner.validate(config, config_file, raw_yaml)
-    issues, suppressed = apply_suppression(config, issues)
-    summary = structural_summary(config)
-    summary["classes"] = class_summary(config)
+    # The class summary reads the same sheet list the checks did (GH #642).
+    with sharing_sheets(config):
+        issues = runner.validate(config, config_file, raw_yaml)
+        issues, suppressed = apply_suppression(config, issues)
+        summary = structural_summary(config)
+        summary["classes"] = class_summary(config)
 
     # Output results
     reporter = ValidationReporter(console)

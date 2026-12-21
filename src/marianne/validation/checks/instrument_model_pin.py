@@ -19,6 +19,7 @@ from marianne.core.config.instruments import InstrumentProfile
 from marianne.validation.base import ValidationIssue, ValidationSeverity
 from marianne.validation.checks._helpers import find_line_in_yaml
 from marianne.validation.checks.capability_classes import _load_context
+from marianne.validation.sheets import sheets_for
 
 
 def _is_unpinned_model_seat(profile: InstrumentProfile, entry_config: Any) -> bool:
@@ -59,11 +60,9 @@ class UnpinnedModelCheck:
         if ctx is None:
             return []
         try:
-            from marianne.core.sheet import build_sheets
-
             used = ctx.used_classes(config)
             snapshot = ctx.class_map.snapshot(set(used)) if used else None
-            sheets = build_sheets(config, classes=snapshot)
+            sheets = sheets_for(config, classes=snapshot)
         except Exception:  # noqa: BLE001 — an unbuildable score is another check's finding
             return []
 

@@ -22,6 +22,7 @@ from marianne.core.logging import get_logger
 from marianne.instruments.classes import ClassMap
 from marianne.validation.base import ValidationIssue, ValidationSeverity
 from marianne.validation.checks._helpers import find_line_in_yaml
+from marianne.validation.sheets import sheets_for
 
 _logger = get_logger("validation.capability_classes")
 
@@ -386,9 +387,7 @@ class ClassChainAvailabilityCheck:
         profile, naming the sheets.
         """
         try:
-            from marianne.core.sheet import build_sheets
-
-            sheets = build_sheets(
+            sheets = sheets_for(
                 config, classes=ctx.class_map.snapshot(set(ctx.used_classes(config))),
             )
         except Exception:  # noqa: BLE001 — unbuildable sheets are reported by other checks
@@ -435,11 +434,9 @@ class ClassChainAvailabilityCheck:
         if not used:
             return {}
         try:
-            from marianne.core.sheet import build_sheets
-
             snapshot = ctx.class_map.snapshot(used)
             requests: dict[str, list[Any]] = {}
-            for sheet in build_sheets(config, classes=snapshot):
+            for sheet in sheets_for(config, classes=snapshot):
                 resolution = sheet.instrument_resolution
                 if resolution is None:
                     continue
@@ -720,11 +717,9 @@ class SchemaSheetInteractiveCheck:
         if ctx is None:
             return []
         try:
-            from marianne.core.sheet import build_sheets
-
             used = ctx.used_classes(config)
             snapshot = ctx.class_map.snapshot(set(used)) if used else None
-            sheets = build_sheets(config, classes=snapshot)
+            sheets = sheets_for(config, classes=snapshot)
         except Exception:  # noqa: BLE001 — an unbuildable score is another check's finding
             return []
         issues: list[ValidationIssue] = []
@@ -823,11 +818,9 @@ class CliSchemaShapeCheck:
         if ctx is None:
             return []
         try:
-            from marianne.core.sheet import build_sheets
-
             used = ctx.used_classes(config)
             snapshot = ctx.class_map.snapshot(set(used)) if used else None
-            sheets = build_sheets(config, classes=snapshot)
+            sheets = sheets_for(config, classes=snapshot)
         except Exception:  # noqa: BLE001 — an unbuildable score is another check's finding
             return []
         issues: list[ValidationIssue] = []
@@ -908,8 +901,6 @@ class ClassModelConfigCheck:
         if not used:
             return []
         try:
-            from marianne.core.sheet import build_sheets
-
             snapshot = ctx.class_map.snapshot(set(used))
         except Exception:  # noqa: BLE001 — unresolved class names already carry V310 rows
             _logger.warning(
@@ -919,7 +910,7 @@ class ClassModelConfigCheck:
             return []  # unresolvable names already carry V310 rows
         issues: list[ValidationIssue] = []
         reported: set[tuple[str, str]] = set()
-        for sheet in build_sheets(config, classes=snapshot):
+        for sheet in sheets_for(config, classes=snapshot):
             resolution = sheet.instrument_resolution
             if resolution is None:
                 continue

@@ -10,10 +10,10 @@ from marianne.core.config.flow import ConcertTrigger, span_range
 from marianne.core.config.instruments import InstrumentProfile
 from marianne.core.expressions import parse_expression
 from marianne.core.logging import get_logger
-from marianne.core.sheet import build_sheets
 from marianne.utils.run_supervisor import subreaper_available
 from marianne.validation.base import ValidationIssue, ValidationSeverity
 from marianne.validation.checks.structure import _IDENTITY_VARIABLES
+from marianne.validation.sheets import sheets_for
 
 _logger = get_logger("validation.flow")
 
@@ -253,7 +253,7 @@ class ZeroCostLoopLimitCheck:
                 "validation.profiles_unavailable_skip", check=self.check_id, exc_info=True,
             )
             return []
-        sheets = build_sheets(config)
+        sheets = sheets_for(config)
         issues = []
         for span, loop in loops.items():
             if loop.cost_limit_usd is None:

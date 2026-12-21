@@ -99,6 +99,7 @@ from marianne.validation.checks.structure import (
     UnusedVariableCheck,
     VariableCoverageCheck,
 )
+from marianne.validation.sheets import sharing_sheets
 
 
 class ValidationRunner:
@@ -138,20 +139,23 @@ class ValidationRunner:
         """
         all_issues: list[ValidationIssue] = []
 
-        for check in self._checks:
-            try:
-                issues = check.check(config, config_path, raw_yaml)
-                all_issues.extend(issues)
-            except Exception as e:  # noqa: BLE001 — failed check becomes an ERROR finding while other checks continue
-                # Don't let one check failure break all validation
-                all_issues.append(
-                    ValidationIssue(
-                        check_id=check.check_id,
-                        severity=ValidationSeverity.ERROR,
-                        message=f"Check {check.check_id} failed to execute: {e}",
-                        suggestion="This may be a bug in Marianne validation",
+        # One validation builds each distinct sheet list once (GH #642); the
+        # lists are dropped when this block exits.
+        with sharing_sheets(config):
+            for check in self._checks:
+                try:
+                    issues = check.check(config, config_path, raw_yaml)
+                    all_issues.extend(issues)
+                except Exception as e:  # noqa: BLE001 — failed check becomes an ERROR finding while other checks continue
+                    # Don't let one check failure break all validation
+                    all_issues.append(
+                        ValidationIssue(
+                            check_id=check.check_id,
+                            severity=ValidationSeverity.ERROR,
+                            message=f"Check {check.check_id} failed to execute: {e}",
+                            suggestion="This may be a bug in Marianne validation",
+                        )
                     )
-                )
 
         # Sort by severity (ERROR > WARNING > INFO)
         severity_order = {

@@ -13,10 +13,11 @@ from marianne.core.config import JobConfig, PromptConfig
 from marianne.core.config.flow import span_range
 from marianne.core.config.instruments import InstrumentProfile
 from marianne.core.logging import get_logger
-from marianne.core.sheet import Sheet, build_sheets
+from marianne.core.sheet import Sheet
 from marianne.prompts.templating import PromptBuilder, SheetContext
 from marianne.validation.base import ValidationIssue, ValidationSeverity
 from marianne.validation.checks._helpers import find_line_in_yaml, resolve_path
+from marianne.validation.sheets import sheets_for
 
 _logger = get_logger("validation.cli")
 
@@ -77,7 +78,7 @@ class CliRawPromptBashCheck:
             class_map = None
 
         issues: list[ValidationIssue] = []
-        for sheet in build_sheets(config):
+        for sheet in sheets_for(config):
             profile = profiles.get(sheet.instrument_name)
             if not self._is_raw_shell_profile(profile):
                 continue

@@ -10,6 +10,7 @@ from marianne.core.config import JobConfig
 from marianne.core.logging import get_logger
 from marianne.validation.base import ValidationIssue, ValidationSeverity
 from marianne.validation.runner import create_default_checks
+from marianne.validation.sheets import sheets_for
 
 _logger = get_logger("validation.output_contract")
 
@@ -108,9 +109,7 @@ def class_summary(config: JobConfig) -> dict[str, Any]:
         )
 
     try:
-        from marianne.core.sheet import build_sheets
-
-        for sheet in build_sheets(config, classes=class_map.snapshot(set(used))):
+        for sheet in sheets_for(config, classes=class_map.snapshot(set(used))):
             resolution = sheet.instrument_resolution
             if resolution is None:
                 continue

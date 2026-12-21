@@ -10,10 +10,10 @@ from pathlib import Path
 
 from marianne.core.config import JobConfig
 from marianne.core.config.instruments import InstrumentProfile
-from marianne.core.sheet import build_sheets
 from marianne.validation.base import ValidationIssue, ValidationSeverity
 from marianne.validation.checks._helpers import find_line_in_yaml
 from marianne.validation.checks.capability_classes import _load_context
+from marianne.validation.sheets import sheets_for
 
 # (dated witness, same refusal without its reset clause).
 _DATED_WITNESSES = (
@@ -79,7 +79,7 @@ class ResetTimezoneCheck:
             return []
         try:
             used = ctx.used_classes(config)
-            sheets = build_sheets(
+            sheets = sheets_for(
                 config, classes=ctx.class_map.snapshot(set(used)) if used else None
             )
         except Exception:  # noqa: BLE001 — unbuildable scores belong to other checks

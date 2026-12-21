@@ -21,6 +21,7 @@ from marianne.validation.checks.instrument_effort import (
     _interactive,
     shadowed_builtin_sentence,
 )
+from marianne.validation.sheets import sheets_for
 
 
 def _mapped_profiles_hint(profiles: dict[str, InstrumentProfile]) -> str:
@@ -62,11 +63,9 @@ class SheetToolsCheck:
         if ctx is None:
             return []
         try:
-            from marianne.core.sheet import build_sheets
-
             used = ctx.used_classes(config)
             snapshot = ctx.class_map.snapshot(set(used)) if used else None
-            sheets = build_sheets(config, classes=snapshot)
+            sheets = sheets_for(config, classes=snapshot)
         except Exception:  # noqa: BLE001 — an unbuildable score is another check's finding
             return []
 
