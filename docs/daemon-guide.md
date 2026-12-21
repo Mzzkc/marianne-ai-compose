@@ -676,10 +676,15 @@ mzt resolve <job_id> <sheet_num> <decision>   # retry | skip | accept | fail
 ```
 
 or create a marker file under the job workspace
-(`markers/fermata/<job_id>/sheet-<N>.<decision>`). FERMATA state survives
-conductor restarts, and so does the hold on the job's other sheets: a recovered
-job with a sheet at FERMATA dispatches nothing until it is resolved. The run's
-escalation/healing settings are inherited on resume.
+(`markers/fermata/<job_id>/sheet-<N>.<decision>`). The sheet's FERMATA
+state is persisted, and a job rebuilt by `mzt resume` or `mzt recover` holds
+its other sheets as the live job did: it dispatches nothing until the sheet is
+resolved. The run's escalation/healing settings are inherited on resume. A
+conductor restart does not carry a waiting job across: a job that was RUNNING
+when the conductor stopped is marked failed on the next start (see Orphan
+Recovery below), waiting sheet or not; only a job an operator had paused stays
+paused. Pause a job that is waiting for a decision before restarting the
+conductor, or resume it afterwards with `mzt resume`.
 
 ### Orphan Recovery on Restart
 
