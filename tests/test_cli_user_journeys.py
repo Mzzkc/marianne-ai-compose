@@ -24,6 +24,38 @@ from marianne.cli import app
 runner = CliRunner()
 
 
+def _one_ready_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give ``mzt doctor`` one installed agent, whatever the host has on PATH.
+
+    Without it these journeys pass on a developer machine that has an agent
+    program installed and fail on one that has none (a CI runner).
+    """
+    from marianne.core.config.instruments import (
+        CliCommand,
+        CliOutputConfig,
+        CliProfile,
+        InstrumentProfile,
+    )
+    from marianne.instruments.availability import ProfileProbe
+
+    doctor_module = importlib.import_module("marianne.cli.commands.doctor")
+    profile = InstrumentProfile(
+        name="journey-agent",
+        display_name="journey-agent",
+        kind="cli",
+        cli=CliProfile(
+            command=CliCommand(executable="journey-agent", required_env=[]),
+            output=CliOutputConfig(format="text"),
+        ),
+    )
+    monkeypatch.setattr(doctor_module, "_get_all_profiles", lambda: {"journey-agent": profile})
+    monkeypatch.setattr(
+        doctor_module,
+        "probe_profile",
+        lambda _profile: ProfileProbe("ready", binary_path="journey-agent"),
+    )
+
+
 # =============================================================================
 # Story 1: Sarah's First Day
 #
@@ -65,9 +97,15 @@ class TestSarahsFirstDay:
 
     @pytest.mark.adversarial
     def test_doctor_works_without_conductor(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Sarah can check her environment even if the conductor isn't running."""
+        """Sarah can check her environment even if the conductor isn't running.
+
+        Doctor exits 1 when no agent can run (GH #635), so the journey gives
+        Sarah one agent that can: the test must not depend on which agent
+        programs the machine running it happens to have.
+        """
         doctor_module = importlib.import_module("marianne.cli.commands.doctor")
         monkeypatch.setattr(doctor_module, "_check_conductor_status", lambda: ("not running", None))
+        _one_ready_agent(monkeypatch)
         result = runner.invoke(app, ["doctor"])
         assert result.exit_code == 0
         assert "python" in result.stdout.lower()
@@ -311,6 +349,7 @@ class TestBobTheScripter:
         """Doctor --json produces parseable JSON without contacting the host conductor."""
         doctor_module = importlib.import_module("marianne.cli.commands.doctor")
         monkeypatch.setattr(doctor_module, "_check_conductor_status", lambda: ("not running", None))
+        _one_ready_agent(monkeypatch)
         result = runner.invoke(app, ["doctor", "--json"])
         assert result.exit_code == 0
         data = json.loads(result.stdout)

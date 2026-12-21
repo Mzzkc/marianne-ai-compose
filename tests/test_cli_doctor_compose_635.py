@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import click
 import pytest
 from click.testing import Result
 from typer.testing import CliRunner
@@ -171,7 +172,9 @@ def test_compose_help_explains_planned_system_and_routes() -> None:
 def test_top_help_places_compose_in_planned_panel() -> None:
     result = runner.invoke(app, ["--help"], env={"COLUMNS": "240"})
     assert result.exit_code == 0
-    lines = result.output.splitlines()
+    # Panel borders are styled when a terminal is forced (CI sets
+    # GITHUB_ACTIONS, which the CLI toolkit reads as one): read plain text.
+    lines = click.unstyle(result.output).splitlines()
     current = None
     panels = {}
     for line in lines:

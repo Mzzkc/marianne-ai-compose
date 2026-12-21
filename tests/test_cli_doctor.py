@@ -29,7 +29,10 @@ def _local_agent_profiles():
     boundaries explicitly. Keep the real availability probe for PATH assertions.
     """
     from marianne.core.config.instruments import (
-        CliCommand, CliOutputConfig, CliProfile, InstrumentProfile,
+        CliCommand,
+        CliOutputConfig,
+        CliProfile,
+        InstrumentProfile,
     )
 
     def profile(name, raw=False):

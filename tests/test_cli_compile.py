@@ -12,6 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import click
 import pytest
 import yaml
 from typer.testing import CliRunner
@@ -27,6 +28,16 @@ from marianne.instruments.availability import ProfileProbe
 pytest.importorskip("marianne_compiler")
 
 runner = CliRunner()
+
+
+def _plain(text: str) -> str:
+    """Help text without terminal styling.
+
+    A hyphenated option name is split by style codes when a terminal is
+    forced (CI sets GITHUB_ACTIONS, which the CLI toolkit reads as one), so
+    ``"dry-run" in help`` must be asked of the plain text.
+    """
+    return click.unstyle(text)
 
 
 # ---------------------------------------------------------------------------
@@ -56,7 +67,7 @@ class TestCompileCommandRegistration:
     def test_compile_help_shows_dry_run_option(self) -> None:
         """Help text mentions --dry-run option."""
         result = runner.invoke(app, ["compile", "--help"])
-        assert "dry-run" in result.stdout.lower()
+        assert "dry-run" in _plain(result.stdout).lower()
 
     def test_compile_help_shows_fleet_option(self) -> None:
         """Help text mentions --fleet option."""
@@ -66,17 +77,17 @@ class TestCompileCommandRegistration:
     def test_compile_help_shows_seed_only_option(self) -> None:
         """Help text mentions --seed-only option."""
         result = runner.invoke(app, ["compile", "--help"])
-        assert "seed-only" in result.stdout.lower()
+        assert "seed-only" in _plain(result.stdout).lower()
 
     def test_compile_help_shows_pause_before_chain_option(self) -> None:
         """Help text mentions --pause-before-chain option."""
         result = runner.invoke(app, ["compile", "--help"])
-        assert "pause-before-chain" in result.stdout.lower()
+        assert "pause-before-chain" in _plain(result.stdout).lower()
 
     def test_compile_help_shows_job_prefix_option(self) -> None:
         """Help text mentions --job-prefix option."""
         result = runner.invoke(app, ["compile", "--help"])
-        assert "job-prefix" in result.stdout.lower()
+        assert "job-prefix" in _plain(result.stdout).lower()
 
 
 # ---------------------------------------------------------------------------
