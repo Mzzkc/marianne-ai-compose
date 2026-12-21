@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A rate-limit hold is no longer cut short (GH #644).** Every sheet in
+  flight on a route reports the same limit with the wait its own output
+  stated, and the conductor let the latest report win: a 60 second guess cut
+  a 24 hour hold to 60 seconds, while the limit `mzt status` and backpressure
+  read kept the longer one. The hold in force is now the longest reported.
+  Two more ways a hold ended early are closed: `mzt clear-rate-limits` left
+  the cleared hold's timer running, and it fired into whatever hold the route
+  had next; and an expiry that had already fired when a hold was extended, or
+  cleared and started again, ended the new hold. A stated wait that is
+  missing, negative, zero or not a number is treated as unknown (60 seconds)
+  and a wait past 24 hours is 24 hours; a provider's `Retry-After` of `inf`
+  used to hold a route with no end, and a negative one retried at once.
 - **A job held by a rate limit is no longer charged against
   `job_timeout_seconds` (GH #641).** The budget is RUNNING time, and a job
   whose every runnable sheet is held by a rate limit stays RUNNING, so it

@@ -26,7 +26,10 @@ The rule these tests pin:
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import time
+from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
@@ -36,6 +39,7 @@ from marianne.daemon.baton.core import BatonCore
 from marianne.daemon.baton.dispatch import dispatch_ready
 from marianne.daemon.baton.events import RateLimitExpired, RateLimitHit, SheetAttemptResult
 from marianne.daemon.baton.state import BatonSheetStatus, SheetExecutionState
+from marianne.daemon.baton.timer import TimerWheel
 from marianne.daemon.rate_coordinator import RateLimitCoordinator
 
 HARNESS = "harness"
@@ -417,3 +421,100 @@ def test_a_block_whose_time_has_run_out_is_over_though_its_timer_has_not_fired(
     assert timer.cancelled == [0], "the finished block's timer is replaced"
     assert [delay for delay, _event in timer.live()] == [armed]
     assert baton.route_hold_expires_at(HARNESS, MODEL_A) == 1100.0 + armed
+
+
+# ---------------------------------------------------------------------------
+# The same, through the real timer wheel
+# ---------------------------------------------------------------------------
+#
+# The wheel puts a fired timer's event in the inbox; the baton reads it later.
+# These tests take the event out of the inbox themselves, so the moment
+# between "fired" and "handled" is held open without any sleep.
+
+FIRES_SOON = 0.05
+FIRES_LATER = 0.3
+PATIENCE = 20.0
+
+
+@contextlib.asynccontextmanager
+async def _wheel_baton() -> AsyncIterator[
+    tuple[BatonCore, TimerWheel, asyncio.Queue[Any], SheetExecutionState]
+]:
+    inbox: asyncio.Queue[Any] = asyncio.Queue()
+    wheel = TimerWheel(inbox)
+    baton = BatonCore(timer=wheel, inbox=inbox)
+    baton.register_instrument(HARNESS, max_concurrent=8)
+    sheet = _sheet(1, MODEL_A)
+    baton.register_job("j1", {1: sheet}, {})
+    sheet.status = BatonSheetStatus.DISPATCHED
+    running = asyncio.create_task(wheel.run())
+    try:
+        yield baton, wheel, inbox, sheet
+    finally:
+        running.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await running
+
+
+async def _fired(inbox: asyncio.Queue[Any]) -> RateLimitExpired:
+    event = await asyncio.wait_for(inbox.get(), timeout=PATIENCE)
+    assert isinstance(event, RateLimitExpired)
+    return event
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", [MODEL_A, None], ids=["one-model", "whole-instrument"])
+async def test_real_wheel_a_fired_expiry_does_not_end_the_block_that_replaced_its_own(
+    model: str | None,
+) -> None:
+    async with _wheel_baton() as (baton, wheel, inbox, sheet):
+        await baton.handle_event(_hit(model, FIRES_SOON))
+        fired_for_the_first_block = await _fired(inbox)
+        await baton.handle_event(_hit(model, FIRES_LATER))
+
+        await baton.handle_event(fired_for_the_first_block)
+
+        assert baton.route_hold_expires_at(HARNESS, model) is not None
+        assert sheet.status is BatonSheetStatus.WAITING
+        assert list(baton._rate_limit_timers) == [(HARNESS, model)]
+
+        await baton.handle_event(await _fired(inbox))
+
+        assert baton.route_hold_expires_at(HARNESS, model) is None
+        assert sheet.status is BatonSheetStatus.PENDING
+        assert baton._rate_limit_timers == {}
+        assert wheel.pending_count == 0
+
+
+@pytest.mark.asyncio
+async def test_real_wheel_a_clear_leaves_nothing_to_fire() -> None:
+    async with _wheel_baton() as (baton, wheel, _inbox, sheet):
+        await baton.handle_event(_hit(MODEL_A, DAY))
+        await baton.handle_event(_hit(None, 600.0))
+        assert wheel.pending_count == 2
+
+        baton.clear_instrument_rate_limit(None)
+
+        assert wheel.pending_count == 0
+        assert sheet.status is BatonSheetStatus.PENDING
+
+
+@pytest.mark.asyncio
+async def test_real_wheel_a_fired_expiry_does_not_end_a_block_started_after_a_clear() -> None:
+    async with _wheel_baton() as (baton, wheel, inbox, sheet):
+        await baton.handle_event(_hit(MODEL_A, FIRES_SOON))
+        fired_before_the_clear = await _fired(inbox)
+        baton.clear_instrument_rate_limit(HARNESS)
+        sheet.status = BatonSheetStatus.DISPATCHED
+        await baton.handle_event(_hit(MODEL_A, FIRES_LATER))
+
+        await baton.handle_event(fired_before_the_clear)
+
+        assert baton.route_hold_expires_at(HARNESS, MODEL_A) is not None
+        assert sheet.status is BatonSheetStatus.WAITING
+
+        await baton.handle_event(await _fired(inbox))
+
+        assert baton.route_hold_expires_at(HARNESS, MODEL_A) is None
+        assert sheet.status is BatonSheetStatus.PENDING
+        assert wheel.pending_count == 0

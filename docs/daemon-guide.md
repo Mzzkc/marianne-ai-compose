@@ -514,6 +514,11 @@ Key capabilities:
 - **Rate limit auto-resume** — when a rate limit is hit, the baton schedules a timer to
   automatically clear the limit when it expires and resume WAITING sheets. Without this,
   rate-limited sheets stay blocked until manually cleared via `mzt clear-rate-limits`.
+  Every sheet in flight on a route reports the same limit with the wait its own
+  output stated; the hold in force is the longest of them, and a later, shorter
+  report does not shorten it (GH #644). A wait that is missing or not a positive
+  number is treated as unknown (60 seconds); a wait past 24 hours is 24 hours.
+  Clearing a hold cancels its timer.
   A sheet whose fallback already advanced when its own late refusal arrives is
   re-queued PENDING on the fallback rather than parked WAITING on an instrument that
   is not limited; `mzt clear-rate-limits` with no instrument also sweeps any sheet
