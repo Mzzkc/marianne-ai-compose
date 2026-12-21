@@ -374,6 +374,114 @@ class TestRateLimitAdvanceLogsTheMovedSheet:
         assert moved[("j2", 4)]["fallback_instrument"] == C
 
 
+class TestWhatAStepRecords:
+    """One step of the walk, as the rest of the baton and its observers see it."""
+
+    @pytest.mark.asyncio
+    async def test_a_step_for_a_rate_limit_emits_a_fallback_event_with_that_reason(self) -> None:
+        sheet = _sheet()
+        baton = _baton(sheet)
+
+        await dispatch_ready(baton, _config(baton, limited={A}), _accept)
+
+        events = [
+            (e.from_instrument, e.to_instrument, e.reason)
+            for e in baton._fallback_events
+            if (e.job_id, e.sheet_num) == ("j1", 1)
+        ]
+        assert events == [(A, B, "rate_limit")]
+
+    @pytest.mark.asyncio
+    async def test_a_step_for_an_open_breaker_emits_a_fallback_event_with_that_reason(
+        self,
+    ) -> None:
+        sheet = _sheet()
+        baton = _baton(sheet)
+
+        await dispatch_ready(baton, _config(baton, open_={A}), _accept)
+
+        events = [
+            (e.from_instrument, e.to_instrument, e.reason)
+            for e in baton._fallback_events
+            if (e.job_id, e.sheet_num) == ("j1", 1)
+        ]
+        assert events == [(A, B, "unavailable")]
+
+    @pytest.mark.asyncio
+    async def test_each_reason_keeps_its_own_log_event_name(self) -> None:
+        limited_sheet = _sheet()
+        limited = _baton(limited_sheet)
+        broken_sheet = _sheet()
+        broken = _baton(broken_sheet)
+
+        with structlog.testing.capture_logs() as logs:
+            await dispatch_ready(limited, _config(limited, limited={A}), _accept)
+            await dispatch_ready(broken, _config(broken, open_={A}), _accept)
+
+        moves = [
+            (entry["event"], entry["extra"]["at"])
+            for entry in logs
+            if entry["event"]
+            in ("baton.rate_limit.fallback_advanced", "baton.sheet.instrument_fallback")
+        ]
+        assert moves == [
+            ("baton.rate_limit.fallback_advanced", "dispatch"),
+            ("baton.sheet.instrument_fallback", "dispatch"),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_sheet_refused_by_the_backend_after_its_move_is_left_pending(self) -> None:
+        """The step leaves the sheet PENDING; only an accepted dispatch changes that."""
+        sheet = _sheet()
+        baton = _baton(sheet)
+        sheet.status = BatonSheetStatus.READY
+
+        async def refuse(job_id: str, sheet_num: int, moved: SheetExecutionState) -> bool:
+            return False
+
+        await dispatch_ready(baton, _config(baton, limited={A}), refuse)
+
+        assert sheet.instrument_name == B
+        assert sheet.status is BatonSheetStatus.PENDING
+
+
+class TestTheCurrentRouteIsJudgedAsMainJudgedIt:
+    """Which condition is named when the current route has more than one."""
+
+    @pytest.mark.asyncio
+    async def test_a_route_both_limited_and_circuit_open_is_named_rate_limited(self) -> None:
+        sheet = _sheet(fallbacks=[])
+        baton = _baton(sheet)
+
+        result = await dispatch_ready(baton, _config(baton, limited={A}, open_={A}), _accept)
+
+        assert sheet.dispatch_blocked_reason == "rate_limited"
+        assert result.skipped_reasons == {f"rate_limited:{A}": 1}
+
+    @pytest.mark.asyncio
+    async def test_an_unregistered_current_instrument_walks_to_its_fallback(self) -> None:
+        sheet = _sheet()
+        baton = _baton(sheet)
+        del baton._instruments[A]
+
+        result = await dispatch_ready(baton, _config(baton), _accept)
+
+        assert sheet.instrument_name == B
+        assert [num for _job, num in result.dispatched_sheets] == [1]
+        assert sheet.instrument_fallback_history[-1]["reason"] == "unavailable"
+
+    @pytest.mark.asyncio
+    async def test_an_unregistered_current_instrument_with_no_fallback_is_named(self) -> None:
+        sheet = _sheet(fallbacks=[])
+        baton = _baton(sheet)
+        del baton._instruments[A]
+
+        result = await dispatch_ready(baton, _config(baton), _accept)
+
+        assert result.dispatched_sheets == []
+        assert result.skipped_reasons == {f"circuit_breaker:{A}": 1}
+
+
 class TestOriginalAttemptResultAfterACrossJobMove:
     """Characterisation, not a specification: what the baton does today.
 

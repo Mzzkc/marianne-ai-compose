@@ -316,6 +316,11 @@ def _route_blocker(
     ``rate_limited`` when a hold covers the route (instrument plus model, GH #640);
     ``circuit_breaker`` when the breaker is open or the instrument is not
     registered. The hold is named first when both apply, as it always was.
+
+    This is not ``_route_available`` turned around. That predicate also asks
+    whether a profile is loaded, which decides where a sheet may MOVE; a sheet
+    already on a registered instrument whose profile is not loaded is not
+    stopped here, and fails where it is dispatched, as before.
     """
     if config.route_limited(instrument, model):
         return "rate_limited"
