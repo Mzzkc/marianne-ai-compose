@@ -2318,7 +2318,7 @@ A zone that cannot be resolved (`PST`, `IST`, an unknown name in parentheses)
 does not borrow the profile's zone: the time is not trusted and the short
 recheck applies. Other text after the time is ignored. Relative durations and
 wall-clock forms (`resets 1:20pm`, `resets Nov 9, 3am`, `try again at Dec 27th,
-2026 1:53 AM`) without a zone are read in this machine's clock, which is how a
+2026 1:53 AM`) with no zone, or one that cannot be resolved, are read in this machine's clock, which is how a
 harness on this machine prints them.
 
 A dated instant still ahead waits that long in UTC elapsed seconds, at least

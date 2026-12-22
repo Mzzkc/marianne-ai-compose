@@ -14,7 +14,7 @@ minute: 226 refused attempts in four hours. Two rules, pinned here:
 from __future__ import annotations
 
 import time
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -121,13 +121,13 @@ async def _refuse(baton: BatonCore, sheet_num: int = 1, stated: float | None = N
     return hit.wait_seconds
 
 
-async def _succeed(baton: BatonCore, sheet_num: int) -> None:
+async def _succeed(baton: BatonCore, sheet_num: int, took: float = 0.0) -> None:
     sheet: Any = baton._jobs["job"].sheets[sheet_num]
     sheet.status = BatonSheetStatus.DISPATCHED
     await baton.handle_event(
         SheetAttemptResult(
             job_id="job", sheet_num=sheet_num, instrument_name=sheet.instrument_name, attempt=1,
-            execution_success=True, validation_pass_rate=100.0,
+            execution_success=True, validation_pass_rate=100.0, duration_seconds=took,
         )
     )
 
@@ -157,7 +157,7 @@ async def test_four_hours_of_refusals_are_a_handful_of_attempts(clock: _Clock) -
 
 async def test_a_short_stated_wait_that_keeps_being_wrong_grows_too(clock: _Clock) -> None:
     waits = await _refuse_repeatedly(_baton("h"), clock, 5, stated=300.0)
-    assert waits == [300, 300, 300, 480, 960]
+    assert waits == [300, 600, 1200, 2400, 3600]
 
 
 async def test_a_very_short_stated_wait_is_kept_once_then_grows(clock: _Clock) -> None:
@@ -188,7 +188,7 @@ async def test_a_success_that_began_before_the_limit_does_not_start_over(clock: 
     baton = _baton("h", "h")
     await _refuse_repeatedly(baton, clock, 3)
     assert await _refuse(baton) == 480
-    await _succeed(baton, 2)  # arrives while the route is held
+    await _succeed(baton, 2, took=5000.0)  # arrives while the route is held
     clock.now += 481
     assert await _refuse(baton) == 960
 
@@ -208,6 +208,8 @@ async def test_an_operator_clear_starts_over(clock: _Clock, cleared: str | None)
     await _refuse(baton)
     baton.clear_instrument_rate_limit(cleared)
     assert await _refuse(baton) == 60
+    clock.now += 61
+    assert await _refuse(baton) == 120
 
 
 async def test_a_route_left_alone_starts_over(clock: _Clock) -> None:
@@ -215,3 +217,47 @@ async def test_a_route_left_alone_starts_over(clock: _Clock) -> None:
     await _refuse_repeatedly(baton, clock, 5)
     clock.now += 2 * HOUR
     assert await _refuse(baton) == 60
+
+
+async def test_a_busy_route_that_serves_some_and_refuses_some_is_not_slowed(clock: _Clock) -> None:
+    baton, waits = _baton("h", "h"), []
+    for _ in range(8):
+        waits.append(await _refuse(baton))  # refused at once
+        clock.now += 10
+        await _succeed(baton, 2, took=10.0)  # began in the same round, while the route is held
+        clock.now += waits[-1]
+    assert waits == [60] * 8
+
+
+async def test_refusals_on_one_model_do_not_slow_another(clock: _Clock) -> None:
+    baton = _baton("h")
+    for _ in range(4):
+        clock.now += baton._refusal_wait("h", "a", None)
+    assert baton._refusal_wait("h", "b", None) == 60
+    baton._route_answered("h", "b", 0.0)
+    assert baton._refusal_wait("h", "a", None) == 960
+
+
+async def test_an_answer_speaks_for_refusals_that_named_no_model(clock: _Clock) -> None:
+    baton = _baton("h")
+    for _ in range(4):
+        clock.now += baton._refusal_wait("h", None, None)
+    baton._route_answered("h", "a", 0.0)
+    assert baton._refusal_wait("h", None, None) == 60
+
+
+@pytest.mark.parametrize("text", ["try again 5 amazing times", "try again 10 pmin", "resets 24:00"])
+def test_text_that_states_no_time_is_not_read_as_one(text: str) -> None:
+    assert _wait(text) is None
+
+
+def test_a_leap_day_in_a_stated_year_is_read() -> None:
+    assert _wait("try again at Feb 29, 2028 1:00 AM") == 24 * HOUR
+
+
+@pytest.mark.parametrize(
+    ("now", "hours"), [(datetime(2026, 3, 28, 22, 0), 6), (datetime(2026, 10, 24, 21, 0), 8)],
+)
+def test_a_clock_change_before_the_reset_is_counted(now: datetime, hours: int) -> None:
+    now = now.replace(tzinfo=UTC)
+    assert _wait("resets 6:00 AM (Europe/Amsterdam)", now) == hours * HOUR

@@ -49,7 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at least double the wait each time, up to an hour, until the route answers.
   Codex's own form, "try again at Dec 27th, 2026 1:53 AM", is now read, in
   this machine's clock. A stated time reached less than ten minutes ago is
-  taken as reached, not as tomorrow's.
+  taken as reached (a five-minute wait), not as tomorrow's.
 
 - **Interactive `claude-code` sheets start again in a directory Claude Code
   has not been told to trust.** Claude Code 2.1.353 reworded its folder-trust

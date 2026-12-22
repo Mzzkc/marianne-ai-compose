@@ -521,9 +521,10 @@ Key capabilities:
   number is treated as unknown (60 seconds); a wait past 24 hours is 24 hours.
   Refusals in a row on one route wait longer each time: with no success between
   them the wait at least doubles, up to an hour, so a limit whose message cannot be
-  read is asked about a handful of times in a day's outage, not every minute. A
-  longer stated wait stands. A success on the route, clearing the hold, or an hour
-  without a refusal starts over.
+  read is asked about roughly once an hour, not every minute. A longer stated wait
+  stands. An attempt the route serves, clearing the hold, or an hour after the wait's
+  end without a refusal starts over; a busy route that serves some attempts while it
+  refuses others is therefore not slowed.
   Clearing a hold cancels its timer.
   A sheet whose fallback already advanced when its own late refusal arrives is
   re-queued PENDING on the fallback rather than parked WAITING on an instrument that

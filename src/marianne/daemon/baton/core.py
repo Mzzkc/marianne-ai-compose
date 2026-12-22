@@ -225,8 +225,9 @@ class BatonCore:
         # instrument-wide hold (GH #640), so a second model's limit never
         # replaces the first model's timer.
         self._rate_limit_timers: dict[tuple[str, str | None], Any] = {}
-        # Route -> (least wait of its last refusal, monotonic end of that wait).
-        self._route_refusals: dict[tuple[str, str | None], tuple[float, float]] = {}
+        # Route -> (least wait of its last refusal, monotonic end of that wait,
+        # and when the attempts of that round could first begin).
+        self._route_refusals: dict[tuple[str, str | None], tuple[float, float, float]] = {}
 
         # Active circuit breaker recovery timer handles per instrument.
         # When a circuit breaker trips OPEN, a recovery timer is scheduled.
@@ -484,10 +485,11 @@ class BatonCore:
         nobody could read, or one read wrongly, would have the provider asked
         at the same short interval for days. The first refusal waits what it
         stated, or 60 s. Each one that arrives after that wait ran out, with no
-        success between, doubles the least wait, up to an hour; it starts from
-        60 s, or from a shorter stated wait. A longer stated wait stands.
+        answer in between (see ``_route_answered``), waits at least twice as
+        long, up to an hour. A longer stated wait stands.
         Refusals that arrive while a wait is running are reports of the same
-        limit and count once. A route left alone for an hour starts over.
+        limit and count once. A route starts over when no refusal comes within
+        an hour of its last wait's end.
         """
         wait = _usable_rate_limit_wait(stated)
         refusals = getattr(self, "_route_refusals", {})
@@ -495,24 +497,31 @@ class BatonCore:
         now = time.monotonic()
         last = refusals.get(route)
         if last is None or now - last[1] > _REFUSAL_WAIT_MAX_SECONDS:
-            least, until = min(wait, UNKNOWN_RESET_TIME_WAIT_SECONDS), now
-        else:
-            least, until = last
-            if now >= until:
-                least = min(2 * least, _REFUSAL_WAIT_MAX_SECONDS)
-                wait = max(wait, least)
-        refusals[route] = (least, max(until, now + wait))
+            refusals[route] = (min(wait, _REFUSAL_WAIT_MAX_SECONDS), now + wait, now)
+            return wait
+        least, until, asked_from = last
+        if now >= until:
+            # 0 after an answer: this refusal is a first one again.
+            least = min(2 * least or wait, _REFUSAL_WAIT_MAX_SECONDS)
+            wait = max(wait, least)
+            asked_from = until
+        refusals[route] = (least, max(until, now + wait), asked_from)
         return wait
 
-    def _route_answered(self, instrument: str, model: str | None) -> None:
+    def _route_answered(self, instrument: str, model: str | None, duration: float) -> None:
         """A route did work: its next refusal is a first one.
 
-        Not while its wait is running: that success began before the limit.
+        Only if the attempt began after the wait before the last refusal ran
+        out: then the provider served one attempt while it refused another (a
+        busy route, not a spent account). One that began earlier says nothing
+        about the refusals since. An answer also speaks for refusals that named
+        no model.
         """
         refusals = getattr(self, "_route_refusals", {})
-        route = (instrument, model or None)
-        if route in refusals and time.monotonic() >= refusals[route][1]:
-            del refusals[route]
+        began = time.monotonic() - duration
+        for route in {(instrument, model or None), (instrument, None)}:
+            if route in refusals and began >= refusals[route][2]:
+                refusals[route] = (0.0, *refusals[route][1:])
 
     def _forget_refusals(self, instrument: str, model: str | None = None) -> None:
         """Start over on a route an operator cleared, or on all of an instrument's."""
@@ -2414,7 +2423,9 @@ class BatonCore:
             return
 
         if event.execution_success:
-            self._route_answered(event.instrument_name, self._limited_model(event))
+            self._route_answered(
+                event.instrument_name, self._limited_model(event), event.duration_seconds,
+            )
 
         if event.rate_limited and not event.execution_success:
             # Rate limit AND failed — genuine rate limit that prevented

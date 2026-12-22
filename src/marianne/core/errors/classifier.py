@@ -6,6 +6,7 @@ and signals to produce ClassifiedError instances with appropriate retry behavior
 
 from __future__ import annotations
 
+import contextlib
 import re
 import signal
 from datetime import UTC, datetime, timedelta, timezone, tzinfo
@@ -235,7 +236,7 @@ _WALL_CLOCK_RESET_RE = re.compile(
     r"(?:(?P<mon>jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+"
     r"(?P<day>\d{1,2})(?:st|nd|rd|th)?,?\s+"
     r"(?:(?P<year>\d{4}),?\s+)?(?:at\s+)?)?"
-    r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<mer>[ap]m)?"
+    r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?:(?P<mer>[ap]m)\b)?"
     r"(?:\s*\((?P<zone>[^()]{1,64})\))?",
     re.IGNORECASE,
 )
@@ -385,32 +386,32 @@ class ErrorClassifier:
 
             current = (now or datetime.now()).astimezone()
             zone_name = (match.group("zone") or "").strip()
-            tz = current.tzinfo
+            tz: ZoneInfo | None = None  # None: this machine's clock
             if zone_name:
-                try:
+                with contextlib.suppress(KeyError, ValueError, OSError):
                     tz = ZoneInfo(zone_name)
-                except (KeyError, ValueError, OSError):
-                    tz = current.tzinfo
-            local_now = current.astimezone(tz)
+            # Plain local times: the zone is applied to the target at the end,
+            # so a clock change between now and then is counted.
+            local_now = current.astimezone(tz).replace(tzinfo=None)
 
             try:
                 if match.group("mon"):
                     month = _MONTHS.index(match.group("mon").lower()[:3]) + 1
                     day = int(match.group("day"))
-                    target = local_now.replace(
-                        month=month, day=day, hour=hour, minute=minute, second=0, microsecond=0
+                    year = match.group("year")
+                    target = datetime(
+                        int(year or local_now.year), month, day, hour, minute,
                     )
-                    if match.group("year"):
-                        target = target.replace(year=int(match.group("year")))
-                    elif local_now - target > _JUST_PASSED:
+                    if not year and local_now - target > _JUST_PASSED:
                         target = target.replace(year=target.year + 1)
                 else:
                     target = local_now.replace(hour=hour, minute=minute, second=0, microsecond=0)
                     if local_now - target > _JUST_PASSED:
                         target += timedelta(days=1)
-            except ValueError:
+                instant = target.replace(tzinfo=tz) if tz else target.astimezone()
+                return max(0.0, (instant.astimezone(UTC) - current).total_seconds())
+            except (ValueError, OverflowError):
                 continue
-            return max(0.0, (target - local_now).total_seconds())
         return None
 
     def parse_reset_time(
@@ -496,6 +497,8 @@ class ErrorClassifier:
             if len(groups) == 2 and groups[1] and groups[1].isdigit():
                 hour = int(groups[0])
                 minute = int(groups[1])
+                if hour > 23 or minute > 59:
+                    continue
                 now = datetime.now()
                 reset_time = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
                 if reset_time <= now:
@@ -511,6 +514,8 @@ class ErrorClassifier:
                     hour += 12
                 elif meridiem == "am" and hour == 12:
                     hour = 0
+                if hour > 23:
+                    continue
                 now = datetime.now()
                 reset_time = now.replace(hour=hour, minute=0, second=0, microsecond=0)
                 if reset_time <= now:
