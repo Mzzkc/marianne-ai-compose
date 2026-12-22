@@ -242,6 +242,8 @@ cli:
       #   ■ You've hit your usage limit. Upgrade to Pro (...), visit ... to
       #   purchase more credits or try again at 6:15 AM.
       #
+      # The time is this machine's clock (it moves with TZ), and is parsed as such.
+      #
       # The three patterns below each independently identify that message;
       # any one matching is sufficient.
       - "hit your\\s+(?:usage|monthly|weekly|daily)\\s*limit"

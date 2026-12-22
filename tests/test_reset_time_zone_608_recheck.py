@@ -87,8 +87,10 @@ async def test_unknown_clock_expires_into_fresh_invocation(monkeypatch, refusals
             assert isinstance(hit, RateLimitHit)
             await baton.handle_event(hit)
             assert sheet.status == BatonSheetStatus.WAITING
-            assert timer.snapshot()[0][0] == clock[0] + 60
-            clock[0] += 59
+            # Each refusal in a row waits twice as long as the one before it.
+            wait = 60 * 2 ** (attempt - 1)
+            assert timer.snapshot()[0][0] == clock[0] + wait
+            clock[0] += wait - 1
             assert (await dispatch_ready(baton, config, invoke)).dispatched_count == 0
             assert backend.calls == attempt
             assert inbox.empty()

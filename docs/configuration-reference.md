@@ -2317,7 +2317,9 @@ A zone written straight after the dated time takes precedence: `Z`, `UTC`,
 A zone that cannot be resolved (`PST`, `IST`, an unknown name in parentheses)
 does not borrow the profile's zone: the time is not trusted and the short
 recheck applies. Other text after the time is ignored. Relative durations and
-existing wall-clock forms keep their existing interpretation and clamps.
+wall-clock forms (`resets 1:20pm`, `resets Nov 9, 3am`, `try again at Dec 27th,
+2026 1:53 AM`) without a zone are read in this machine's clock, which is how a
+harness on this machine prints them.
 
 A dated instant still ahead waits that long in UTC elapsed seconds, at least
 one second and at most one day. A dated instant already past is not treated as
@@ -2331,8 +2333,8 @@ the provider's clock.
 
 No clock on the model and none on the profile means **unknown**: an unzoned
 dated message waits 60 seconds, then the existing expiry/dispatch path invokes
-the route afresh. Another refusal schedules another bounded wait. This is the
-existing retry mechanism, not a single-probe ramp or quota backoff policy.
+the route afresh. Another refusal waits twice as long, and so on up to an hour,
+until the route answers.
 
 `mzt validate` emits WARNING V353 once per profile when a model the score names
 on a primary or fallback of that profile has no clock and does not state `none`,

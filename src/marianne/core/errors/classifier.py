@@ -34,6 +34,9 @@ _EVT_ERROR_CLASSIFIED = "error_classified"
 # An unzoned dated statement identifies no instant. Recheck rather than guess.
 UNKNOWN_RESET_TIME_WAIT_SECONDS = 60.0
 
+# A stated time of day this recently past is the reset just reached, not tomorrow's.
+_JUST_PASSED = timedelta(minutes=10)
+
 # "reset at 2026-12-09 07:34:25", with optional seconds and fraction. What
 # follows the time is read separately by _zone_in_text.
 _DATED_RESET = re.compile(
@@ -228,9 +231,10 @@ _MONTHS = (
 # "resets 1:20pm (UTC)", "resets Nov 9, 3am (Europe/Amsterdam)", "resets at 9pm".
 # Requires an am/pm marker or an H:MM so bare numbers never match.
 _WALL_CLOCK_RESET_RE = re.compile(
-    r"\bresets?\s+(?:at\s+)?"
+    r"\b(?:resets?|try\s+again)\s+(?:at\s+)?"
     r"(?:(?P<mon>jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+"
-    r"(?P<day>\d{1,2})(?:st|nd|rd|th)?,?\s+(?:at\s+)?)?"
+    r"(?P<day>\d{1,2})(?:st|nd|rd|th)?,?\s+"
+    r"(?:(?P<year>\d{4}),?\s+)?(?:at\s+)?)?"
     r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<mer>[ap]m)?"
     r"(?:\s*\((?P<zone>[^()]{1,64})\))?",
     re.IGNORECASE,
@@ -355,10 +359,16 @@ class ErrorClassifier:
                 )
 
     def _parse_wall_clock_reset(self, text: str, now: datetime | None) -> float | None:
-        """Parse "resets [Mon D,] H[:MM][am|pm] [(zone)]" into raw seconds.
+        """Parse "resets|try again [at] [Mon D[, YYYY]] H[:MM][am|pm] [(zone)]" into raw seconds.
 
         Returns None when the text has no such phrase. The result is NOT
-        clamped. An unknown zone falls back to the machine-local zone.
+        clamped. No zone, or an unknown one, means the machine-local zone: a
+        harness that prints a bare time prints it in its host's clock (Codex
+        does; the same refusal moves with TZ).
+
+        A time already past is 0, not the next day or year, when it was only
+        just reached (the message has no seconds, or is a moment old) or when
+        its year is stated.
         """
         for match in _WALL_CLOCK_RESET_RE.finditer(text):
             minute_s, meridiem = match.group("minute"), match.group("mer")
@@ -390,15 +400,17 @@ class ErrorClassifier:
                     target = local_now.replace(
                         month=month, day=day, hour=hour, minute=minute, second=0, microsecond=0
                     )
-                    if target <= local_now:
+                    if match.group("year"):
+                        target = target.replace(year=int(match.group("year")))
+                    elif local_now - target > _JUST_PASSED:
                         target = target.replace(year=target.year + 1)
                 else:
                     target = local_now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-                    if target <= local_now:
+                    if local_now - target > _JUST_PASSED:
                         target += timedelta(days=1)
             except ValueError:
                 continue
-            return (target - local_now).total_seconds()
+            return max(0.0, (target - local_now).total_seconds())
         return None
 
     def parse_reset_time(
@@ -427,7 +439,8 @@ class ErrorClassifier:
             to it on purpose: wait, re-probe, wait again.
 
         Wall-clock forms ("resets 1:20pm (UTC)", "resets Nov 9, 3am") honour an
-        optional month-day date and a parenthesised zone (UTC or IANA name).
+        optional month-day date, its year, and a parenthesised zone (UTC or IANA
+        name). "try again at Dec 27th, 2026 1:53 AM" is the same form.
         ``now`` pins the clock; for dated forms a naive ``now`` means UTC.
         A zone written after a dated time wins over ``reset_timezone``; one that
         cannot be resolved rechecks; prose after the time changes nothing. A

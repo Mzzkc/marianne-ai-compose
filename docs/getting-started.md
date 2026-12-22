@@ -484,7 +484,7 @@ mzt dashboard --port 3000
 Marianne detects rate limits and waits automatically. Detection is the
 instrument profile's job (`cli.errors.rate_limit_patterns`, or HTTP 429 with
 its `Retry-After`), and the wait is the provider's stated retry window or
-60 seconds. The score-level `rate_limit:` section is reserved: no runtime
+60 seconds, doubling up to an hour while the provider keeps refusing. The score-level `rate_limit:` section is reserved: no runtime
 code reads it, and `mzt validate` warns (V327) when a score sets it, so
 leave it out.
 

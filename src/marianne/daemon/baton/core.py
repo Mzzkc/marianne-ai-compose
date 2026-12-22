@@ -143,6 +143,10 @@ def _usable_rate_limit_wait(stated: float | None) -> float:
     return min(stated, RESET_TIME_MAXIMUM_WAIT_SECONDS)
 
 
+# The longest wait repeated refusals grow to when none states a longer one.
+_REFUSAL_WAIT_MAX_SECONDS = 3600.0
+
+
 class BatonCore:
     """The baton's event-driven execution core.
 
@@ -221,6 +225,8 @@ class BatonCore:
         # instrument-wide hold (GH #640), so a second model's limit never
         # replaces the first model's timer.
         self._rate_limit_timers: dict[tuple[str, str | None], Any] = {}
+        # Route -> (least wait of its last refusal, monotonic end of that wait).
+        self._route_refusals: dict[tuple[str, str | None], tuple[float, float]] = {}
 
         # Active circuit breaker recovery timer handles per instrument.
         # When a circuit breaker trips OPEN, a recovery timer is scheduled.
@@ -471,6 +477,49 @@ class BatonCore:
             return dispatched[1] or event.model_used
         return event.model_used
 
+    def _refusal_wait(self, instrument: str, model: str | None, stated: float | None) -> float:
+        """The wait for one more refusal on a route: the stated one, or longer.
+
+        Nothing else bounds how often a sheet may wait on a limit, so a message
+        nobody could read, or one read wrongly, would have the provider asked
+        at the same short interval for days. The first refusal waits what it
+        stated, or 60 s. Each one that arrives after that wait ran out, with no
+        success between, doubles the least wait, up to an hour; it starts from
+        60 s, or from a shorter stated wait. A longer stated wait stands.
+        Refusals that arrive while a wait is running are reports of the same
+        limit and count once. A route left alone for an hour starts over.
+        """
+        wait = _usable_rate_limit_wait(stated)
+        refusals = getattr(self, "_route_refusals", {})
+        route = (instrument, model or None)
+        now = time.monotonic()
+        last = refusals.get(route)
+        if last is None or now - last[1] > _REFUSAL_WAIT_MAX_SECONDS:
+            least, until = min(wait, UNKNOWN_RESET_TIME_WAIT_SECONDS), now
+        else:
+            least, until = last
+            if now >= until:
+                least = min(2 * least, _REFUSAL_WAIT_MAX_SECONDS)
+                wait = max(wait, least)
+        refusals[route] = (least, max(until, now + wait))
+        return wait
+
+    def _route_answered(self, instrument: str, model: str | None) -> None:
+        """A route did work: its next refusal is a first one.
+
+        Not while its wait is running: that success began before the limit.
+        """
+        refusals = getattr(self, "_route_refusals", {})
+        route = (instrument, model or None)
+        if route in refusals and time.monotonic() >= refusals[route][1]:
+            del refusals[route]
+
+    def _forget_refusals(self, instrument: str, model: str | None = None) -> None:
+        """Start over on a route an operator cleared, or on all of an instrument's."""
+        refusals = getattr(self, "_route_refusals", {})
+        for route in [r for r in refusals if r[0] == instrument and model in (None, r[1])]:
+            del refusals[route]
+
     def _models_differ(self, instrument: str, one: str | None, other: str | None) -> bool:
         """Whether two routes on one instrument are known to run different models."""
         first = self.route_model(instrument, one)
@@ -697,6 +746,7 @@ class BatonCore:
             targets = list(self._instruments.values())
         for inst in targets:
             self._cancel_rate_limit_timers(inst.name)
+            self._forget_refusals(inst.name)
             if inst.rate_limited or inst.model_holds:
                 inst.rate_limited = False
                 inst.rate_limit_expires_at = None
@@ -748,6 +798,7 @@ class BatonCore:
                 continue
             del inst.model_holds[model]
             self._cancel_rate_limit_timers(inst.name, model)
+            self._forget_refusals(inst.name, model)
             for job in self._jobs.values():
                 for sheet in job.sheets.values():
                     if (
@@ -2362,6 +2413,9 @@ class BatonCore:
             self._check_job_cost_limit(event.job_id)
             return
 
+        if event.execution_success:
+            self._route_answered(event.instrument_name, self._limited_model(event))
+
         if event.rate_limited and not event.execution_success:
             # Rate limit AND failed — genuine rate limit that prevented
             # execution. Handle as rate limit: wait and retry.
@@ -2407,7 +2461,9 @@ class BatonCore:
             self._inbox.put_nowait(
                 RateLimitHit(
                     instrument=event.instrument_name,
-                    wait_seconds=_usable_rate_limit_wait(event.rate_limit_wait_seconds),
+                    wait_seconds=self._refusal_wait(
+                        event.instrument_name, limited_model, event.rate_limit_wait_seconds,
+                    ),
                     job_id=event.job_id,
                     sheet_num=event.sheet_num,
                     model=limited_model,

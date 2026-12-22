@@ -519,6 +519,11 @@ Key capabilities:
   output stated; the hold in force is the longest of them, and a later, shorter
   report does not shorten it (GH #644). A wait that is missing or not a positive
   number is treated as unknown (60 seconds); a wait past 24 hours is 24 hours.
+  Refusals in a row on one route wait longer each time: with no success between
+  them the wait at least doubles, up to an hour, so a limit whose message cannot be
+  read is asked about a handful of times in a day's outage, not every minute. A
+  longer stated wait stands. A success on the route, clearing the hold, or an hour
+  without a refusal starts over.
   Clearing a hold cancels its timer.
   A sheet whose fallback already advanced when its own late refusal arrives is
   re-queued PENDING on the fallback rather than parked WAITING on an instrument that
