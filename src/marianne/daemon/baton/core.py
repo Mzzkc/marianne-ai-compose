@@ -514,14 +514,13 @@ class BatonCore:
         Only if the attempt began after the wait before the last refusal ran
         out: then the provider served one attempt while it refused another (a
         busy route, not a spent account). One that began earlier says nothing
-        about the refusals since. An answer also speaks for refusals that named
-        no model.
+        about the refusals since.
         """
         refusals = getattr(self, "_route_refusals", {})
         began = time.monotonic() - duration
-        for route in {(instrument, model or None), (instrument, None)}:
-            if route in refusals and began >= refusals[route][2]:
-                refusals[route] = (0.0, *refusals[route][1:])
+        route = (instrument, model or None)
+        if route in refusals and began >= refusals[route][2]:
+            refusals[route] = (0.0, *refusals[route][1:])
 
     def _forget_refusals(self, instrument: str, model: str | None = None) -> None:
         """Start over on a route an operator cleared, or on all of an instrument's."""
@@ -2422,10 +2421,19 @@ class BatonCore:
             self._check_job_cost_limit(event.job_id)
             return
 
-        if event.execution_success:
-            self._route_answered(
-                event.instrument_name, self._limited_model(event), event.duration_seconds,
+        # A result that carries a limit is no answer, even when it exited 0.
+        if event.execution_success and not event.rate_limited:
+            model = self._limited_model(event)
+            self._route_answered(event.instrument_name, model, event.duration_seconds)
+            # The backend may name the model only when it succeeds; the refusals
+            # of a sheet that was sent out with none are then under None. A sheet
+            # that asked for a model says nothing about them.
+            sent = getattr(self, "_dispatched_routes", {}).get((event.job_id, event.sheet_num))
+            asked_model = (
+                sent[1] if sent is not None and sent[0] == event.instrument_name else sheet.model
             )
+            if model and not asked_model:
+                self._route_answered(event.instrument_name, None, event.duration_seconds)
 
         if event.rate_limited and not event.execution_success:
             # Rate limit AND failed — genuine rate limit that prevented

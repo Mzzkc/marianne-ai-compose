@@ -238,12 +238,72 @@ async def test_refusals_on_one_model_do_not_slow_another(clock: _Clock) -> None:
     assert baton._refusal_wait("h", "a", None) == 960
 
 
-async def test_an_answer_speaks_for_refusals_that_named_no_model(clock: _Clock) -> None:
+def _result(sheet_num: int, **kwargs: Any) -> SheetAttemptResult:
+    return SheetAttemptResult(
+        job_id="job", sheet_num=sheet_num, instrument_name="h", attempt=1,
+        execution_success=True, validation_pass_rate=100.0, **kwargs,
+    )
+
+
+@pytest.mark.parametrize(
+    ("asked", "limited", "next_wait"),
+    [
+        (None, False, 60),  # sent out with no model: the same route, whatever the backend names
+        ("m2", False, 480),  # another model's work says nothing about the refused route
+        (None, True, 480),  # exit 0 with a limit in it is no answer
+    ],
+)
+async def test_which_success_answers_a_route_that_named_no_model(
+    clock: _Clock, asked: str | None, limited: bool, next_wait: float,
+) -> None:
+    baton = _baton("h", "h")
+    await _refuse_repeatedly(baton, clock, 3)
+    other: Any = baton._jobs["job"].sheets[2]
+    other.model, other.status = asked, BatonSheetStatus.DISPATCHED
+    await baton.handle_event(_result(2, model_used="m2", rate_limited=limited))
+    assert await _refuse(baton) == next_wait
+
+
+async def test_the_wait_grows_again_after_an_answer(clock: _Clock) -> None:
+    baton = _baton("h", "h")
+    await _refuse_repeatedly(baton, clock, 4)
+    await _succeed(baton, 2)
+    assert await _refuse_repeatedly(baton, clock, 4) == [60, 120, 240, 480]
+
+
+@pytest.mark.parametrize(("late", "next_wait"), [(0.0, 60), (1.0, 480)])
+async def test_only_an_attempt_of_the_last_refusals_round_answers_it(
+    clock: _Clock, late: float, next_wait: float,
+) -> None:
+    baton = _baton("h", "h")
+    waits = await _refuse_repeatedly(baton, clock, 2)
+    round_start = clock.now - 1  # when the second wait ended
+    waits.append(await _refuse(baton))
+    clock.now += 100
+    await _succeed(baton, 2, took=clock.now - round_start + late)
+    clock.now += 200
+    assert (waits, await _refuse(baton)) == ([60, 120, 240], next_wait)
+
+
+async def test_a_shorter_report_does_not_move_the_end_of_the_wait(clock: _Clock) -> None:
+    baton = _baton("h", "h")
+    assert await _refuse(baton, stated=1000.0) == 1000
+    clock.now += 10
+    assert await _refuse(baton, 2, stated=5.0) == 5
+    clock.now += 100
+    assert await _refuse(baton, stated=5.0) == 5  # still inside the first wait
+
+
+async def test_clearing_one_model_starts_over_on_that_model_alone(clock: _Clock) -> None:
     baton = _baton("h")
-    for _ in range(4):
-        clock.now += baton._refusal_wait("h", None, None)
-    baton._route_answered("h", "a", 0.0)
-    assert baton._refusal_wait("h", None, None) == 60
+    for model in ("a", "b"):
+        for _ in range(3):
+            wait = baton._refusal_wait("h", model, None)
+            clock.now += wait + 1
+    baton._handle_rate_limit_hit(RateLimitHit("h", 60.0, "job", 1, model="a"))
+    assert baton.clear_instrument_rate_limit("h:a") == 1
+    assert baton._refusal_wait("h", "a", None) == 60
+    assert baton._refusal_wait("h", "b", None) == 480
 
 
 @pytest.mark.parametrize("text", ["try again 5 amazing times", "try again 10 pmin", "resets 24:00"])
