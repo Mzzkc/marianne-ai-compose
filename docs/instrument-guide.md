@@ -862,10 +862,17 @@ replaces. Before a session starts, an earlier session's non-empty transcript
 and supervisor report are renamed to the first free `.1`, `.2`, ... suffix
 (`<session>.log.1`, `<session>.supervisor.json.1`), oldest first, in
 `~/.marianne/interactive-logs/`; `mzt logs` lists them before the current
-transcript. When a provider-error screen ends an attempt, the structured line
+transcript. Only the newest 5 rotated copies of each file are kept; the oldest
+is deleted when a newer one is rotated in. A rotated copy never replaces an
+existing file: when two sessions of one name rotate at the same moment, the
+later one takes the next number. Only plain numbers (`.1`, `.12`) count as
+rotated copies; a name such as `.01` or `.bak` is left alone. When a
+provider-error screen ends an attempt, the structured line
 `interactive_provider_error_screen` carries `kind`, the profile `pattern` that
 matched and `screen_tail`, at most 600 characters of the screen around the
-match, so the reason a limit was declared does not depend on a transcript.
+match, so the reason a limit was declared does not depend on a transcript. The
+tail is screen text and may contain whatever the agent displayed there; the log
+redacts by field name only, not by content.
 
 #### `models` — Available Models
 

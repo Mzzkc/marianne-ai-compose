@@ -111,7 +111,8 @@ class ProviderErrorScreen:
     """The profile pattern that matched."""
 
     tail: str
-    """A capped slice of the screen around the match (evidence, not the screen)."""
+    """A capped slice of the screen around the match: screen text, which may hold
+    whatever the agent displayed there (evidence, not the screen)."""
 
 
 @dataclass
@@ -858,7 +859,14 @@ class InteractiveSessionDriver:
 
     @staticmethod
     def _log_provider_error_screen(session: str, found: ProviderErrorScreen) -> None:
-        """Log which pattern matched and the capped screen text it matched in."""
+        """Log which pattern matched and the capped screen text it matched in.
+
+        ``screen_tail`` is raw screen text: whatever the agent or the harness
+        displayed within a few hundred characters of the match, which can
+        include anything the agent printed (the log redacts by field name
+        only, not by content). It is capped at ``_EVIDENCE_MAX_CHARS``; it is
+        evidence for why a limit was declared, not a place for secrets.
+        """
         _logger.warning(
             "interactive_provider_error_screen",
             session=session,
