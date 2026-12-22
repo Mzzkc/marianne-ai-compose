@@ -281,7 +281,7 @@ def _append_snapshot_log_sources(
 
 # GH #645: an earlier session of the same name is rotated to ``.log.N``.
 _ATTEMPT_LOG_RE = re.compile(
-    r"-s(?P<sheet>\d+)-a(?P<attempt>\d+)\.log(?:\.(?P<rotation>\d+))?$"
+    r"-s(?P<sheet>\d+)-a(?P<attempt>\d+)\.log(?:\.(?P<rotation>[1-9][0-9]*))?$"
 )
 _ANSI_ESCAPE_RE = re.compile(
     r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1B\\))"

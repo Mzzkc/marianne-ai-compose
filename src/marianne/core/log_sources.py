@@ -290,7 +290,9 @@ def _append_interactive_sources(
 
     # GH #645: an earlier session of the same name is rotated to ``.log.N``;
     # list those (oldest first) before the current ``.log``.
-    attempt_re = re.compile(r"-s(?P<sheet>\d+)-a(?P<attempt>\d+)\.log(?:\.(?P<rotation>\d+))?$")
+    attempt_re = re.compile(
+        r"-s(?P<sheet>\d+)-a(?P<attempt>\d+)\.log(?:\.(?P<rotation>[1-9][0-9]*))?$"
+    )
 
     def sort_key(path: Path) -> tuple[int, int, int, str]:
         match = attempt_re.search(path.name)

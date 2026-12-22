@@ -290,3 +290,181 @@ class TestEvidenceTailIsCapped:
         )
         assert len(entry["screen_tail"]) <= 600
         assert entry["screen_tail"].startswith("Usage limit reached")
+
+
+class TestRotationNeverReplacesAnExistingFile:
+    """A rotated transcript is claimed by name exclusively: two sessions of one
+    name rotating at the same moment must not overwrite each other's copy."""
+
+    @staticmethod
+    def _concurrent_rotation_after_listing(
+        monkeypatch: pytest.MonkeyPatch, directory: Path, name: str, content: str,
+    ) -> None:
+        """After the first listing of ``<name>.*`` (what rotation reads to pick
+        its number), another session lands its copy under the number this
+        rotation is about to use."""
+        original = Path.glob
+        state = {"done": False}
+
+        def glob(self: Path, pattern: str, **kwargs: object):  # type: ignore[no-untyped-def]
+            found = list(original(self, pattern, **kwargs))  # type: ignore[arg-type]
+            if not state["done"] and pattern == f"{name}.*":
+                state["done"] = True
+                numbers = [int(p.name.rsplit(".", 1)[1]) for p in found]
+                landed = directory / f"{name}.{max(numbers, default=0) + 1}"
+                landed.write_text(content, encoding="utf-8")
+            return iter(found)
+
+        monkeypatch.setattr(Path, "glob", glob)
+
+    def test_a_copy_that_lands_after_the_listing_is_not_overwritten(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        name = f"{session_name('job-1', 1, 1)}.log"
+        log = tmp_path / name
+        log.write_text("this rotation's evidence", encoding="utf-8")
+        self._concurrent_rotation_after_listing(
+            monkeypatch, tmp_path, name, "the other session's evidence",
+        )
+
+        rotate_earlier_session_evidence(log)
+
+        assert (tmp_path / f"{name}.1").read_text(encoding="utf-8") == (
+            "the other session's evidence"
+        )
+        assert (tmp_path / f"{name}.2").read_text(encoding="utf-8") == (
+            "this rotation's evidence"
+        )
+        assert not log.exists()
+
+    def test_the_claim_is_released_when_another_rotation_already_moved_the_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Both sessions listed, one moved the transcript away first: the other
+        has nothing left to keep and leaves no empty placeholder behind."""
+        name = f"{session_name('job-1', 1, 1)}.log"
+        log = tmp_path / name
+        log.write_text("evidence", encoding="utf-8")
+        original = Path.glob
+
+        def glob(self: Path, pattern: str, **kwargs: object):  # type: ignore[no-untyped-def]
+            found = list(original(self, pattern, **kwargs))  # type: ignore[arg-type]
+            if pattern == f"{name}.*" and log.exists():
+                log.rename(tmp_path / f"{name}.1")
+            return iter(found)
+
+        monkeypatch.setattr(Path, "glob", glob)
+
+        rotate_earlier_session_evidence(log)
+
+        assert sorted(p.name for p in tmp_path.iterdir()) == [f"{name}.1"]
+        assert (tmp_path / f"{name}.1").read_text(encoding="utf-8") == "evidence"
+
+
+class TestOnlyPlainRotationNumbersCount:
+    """A rotation number is an ASCII 1-9 followed by ASCII digits."""
+
+    ODD_SUFFIXES = ["٣", "01", "0", "1x", "bak", "-1", "1.bak", "١٢"]
+
+    def test_other_files_are_not_rotation_numbers_and_are_never_deleted(
+        self, tmp_path: Path,
+    ) -> None:
+        name = f"{session_name('job-1', 1, 1)}.log"
+        for suffix in self.ODD_SUFFIXES:
+            (tmp_path / f"{name}.{suffix}").write_text(f"odd {suffix}", encoding="utf-8")
+        log = tmp_path / name
+
+        for generation in range(1, 8):
+            log.write_text(f"generation {generation}", encoding="utf-8")
+            rotate_earlier_session_evidence(log)
+
+        for suffix in self.ODD_SUFFIXES:
+            assert (tmp_path / f"{name}.{suffix}").read_text(encoding="utf-8") == (
+                f"odd {suffix}"
+            )
+        kept = sorted(
+            (p for p in tmp_path.glob(f"{name}.*") if p.name.rsplit(".", 1)[1].isascii()
+             and p.name.rsplit(".", 1)[1] in {str(n) for n in range(1, 20)}),
+            key=lambda p: int(p.name.rsplit(".", 1)[1]),
+        )
+        assert [p.read_text(encoding="utf-8") for p in kept] == [
+            f"generation {g}" for g in range(3, 8)
+        ]
+        assert kept[0].name.endswith(".3")
+
+    def test_the_first_rotation_is_number_one_beside_odd_names(
+        self, tmp_path: Path,
+    ) -> None:
+        name = f"{session_name('job-1', 1, 1)}.log"
+        (tmp_path / f"{name}.٣").write_text("arabic three", encoding="utf-8")
+        (tmp_path / f"{name}.01").write_text("zero one", encoding="utf-8")
+        log = tmp_path / name
+        log.write_text("current", encoding="utf-8")
+
+        rotate_earlier_session_evidence(log)
+
+        assert (tmp_path / f"{name}.1").read_text(encoding="utf-8") == "current"
+
+    def test_listing_ignores_the_same_odd_names(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """`mzt logs` and the dashboard stream list exactly the plain rotation
+        numbers, not the look-alikes."""
+        from marianne.core.log_sources import discover_job_log_sources
+        from marianne.dashboard.routes.stream import _append_interactive_log_sources
+
+        monkeypatch.setenv("HOME", str(tmp_path))
+        log_dir = tmp_path / ".marianne" / "interactive-logs"
+        log_dir.mkdir(parents=True)
+        for name in (
+            "mzt-alpha-s1-a1.log", "mzt-alpha-s1-a1.log.1", "mzt-alpha-s1-a1.log.12",
+            "mzt-alpha-s1-a1.log.٣", "mzt-alpha-s1-a1.log.01", "mzt-alpha-s1-a1.log.0",
+        ):
+            (log_dir / name).write_text("screen\n")
+        expected = ["mzt-alpha-s1-a1.log.1", "mzt-alpha-s1-a1.log.12", "mzt-alpha-s1-a1.log"]
+
+        sources: list = []
+        _append_interactive_log_sources(sources, set(), "alpha", _stream_state())
+        assert [s.path.name for s in sources] == expected
+
+        found = discover_job_log_sources(
+            "alpha", _stream_state(), db_path=tmp_path / "missing.db",
+            conductor_log_path=tmp_path / "missing-conductor.log",
+            interactive_log_root=log_dir,
+        )
+        assert [s.path.name for s in found if s.kind == "interactive_transcript"] == expected
+
+
+class TestLogNamesEveryKind:
+    """The log line says which kind of provider error ended the sheet, for all
+    four kinds the driver recognises (a kind the loop skipped would end as an
+    ordinary stop with no evidence)."""
+
+    @pytest.mark.parametrize(
+        ("kind", "field"),
+        [
+            ("rate_limit", "rate_limit_screen_patterns"),
+            ("auth", "auth_error_screen_patterns"),
+            ("crash", "crash_screen_patterns"),
+            ("capacity", "capacity_screen_patterns"),
+        ],
+    )
+    async def test_each_kind_is_logged_with_its_pattern(
+        self, tmp_path: Path, kind: str, field: str,
+    ) -> None:
+        pattern = r"ZEVIDENCE-WORDS"
+        cfg = make_interactive_config(**{field: [pattern]})
+
+        def screen() -> str:
+            if any("Enter" in keys for keys in fake.sent_keys):
+                return "Provider says: ZEVIDENCE-WORDS\n❯ \nstatus line\n0 tokens"
+            return READY_SCREEN
+
+        fake = FakeTmux([screen])
+        with structlog.testing.capture_logs() as logs:
+            result = await run_driver(fake, tmp_path, config=cfg)
+
+        assert result.outcome == "provider_error"
+        [entry] = [e for e in logs if e["event"] == "interactive_provider_error_screen"]
+        assert entry["kind"] == kind
+        assert entry["pattern"] == pattern

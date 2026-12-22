@@ -84,10 +84,40 @@ _TRANSCRIPT_DIR = Path.home() / ".marianne" / "interactive-logs"
 MAX_ROTATED_EVIDENCE = 5
 
 
+# A rotation number is an ASCII 1-9 followed by ASCII digits: no zero padding,
+# no other script's digits (str.isdigit accepts both).
+_ROTATION_NUMBER = re.compile(r"[1-9][0-9]*")
+
+
 def _rotation_number(path: Path, rotated_name: str) -> int | None:
     """The ``N`` of ``<rotated_name>.N``, or None when ``path`` is not one."""
-    suffix = path.name[len(rotated_name) + 1:]
-    return int(suffix) if path.name.startswith(f"{rotated_name}.") and suffix.isdigit() else None
+    prefix = f"{rotated_name}."
+    if not path.name.startswith(prefix):
+        return None
+    suffix = path.name[len(prefix):]
+    return int(suffix) if _ROTATION_NUMBER.fullmatch(suffix) else None
+
+
+def _move_to_first_free_number(path: Path, first: int) -> int | None:
+    """Move ``path`` to ``<path>.N`` for the first free N from ``first`` upward.
+
+    The name is claimed with a hard link, which fails when the name exists, so
+    a copy another session of the same name landed after the directory was
+    read is never replaced: this move takes the next number. Returns N, or None
+    when ``path`` is already gone (another rotation moved it and holds the
+    evidence).
+    """
+    number = first
+    while True:
+        try:
+            os.link(path, path.with_name(f"{path.name}.{number}"))
+        except FileExistsError:
+            number += 1
+        except FileNotFoundError:
+            return None
+        else:
+            path.unlink(missing_ok=True)
+            return number
 
 
 def rotate_earlier_session_evidence(*paths: Path) -> None:
@@ -100,6 +130,11 @@ def rotate_earlier_session_evidence(*paths: Path) -> None:
     only grow and the oldest copy is always the lowest. Only the newest
     :data:`MAX_ROTATED_EVIDENCE` copies of each file are kept. An empty file
     holds no evidence and is left for the new session to truncate.
+
+    The target name is claimed exclusively (a hard link fails when the name
+    exists), so a rotation that read the directory a moment before another
+    session of the same name landed its copy takes the next number instead of
+    replacing that copy.
     """
     for path in paths:
         try:
@@ -110,9 +145,11 @@ def rotate_earlier_session_evidence(*paths: Path) -> None:
                 for other in path.parent.glob(f"{path.name}.*")
                 if (number := _rotation_number(other, path.name)) is not None
             )
-            path.rename(path.with_name(f"{path.name}.{(numbers[-1] if numbers else 0) + 1}"))
-            for number in numbers[: max(0, len(numbers) + 1 - MAX_ROTATED_EVIDENCE)]:
-                path.with_name(f"{path.name}.{number}").unlink(missing_ok=True)
+            claimed = _move_to_first_free_number(path, (numbers[-1] if numbers else 0) + 1)
+            if claimed is not None:
+                numbers.append(claimed)
+            for old in numbers[: max(0, len(numbers) - MAX_ROTATED_EVIDENCE)]:
+                path.with_name(f"{path.name}.{old}").unlink(missing_ok=True)
         except OSError as e:
             # Evidence is best-effort; failing to keep it must not fail the
             # attempt, but the loss is logged where the evidence would be.
