@@ -42,6 +42,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Interactive `claude-code` sheets start again in a directory Claude Code
+  has not been told to trust.** Claude Code 2.1.353 reworded its folder-trust
+  dialog to "Trust this folder?", and the profile's startup gate waited for
+  the old sentence, so no key was sent, the input prompt never appeared and
+  the attempt ended `startup_failed` after its startup timeout. The builtin
+  profile now has a gate for the new wording as well as the old one; it fires
+  only while "No, exit" is under the cursor, so Down then Enter always
+  chooses "Yes, I trust this folder".
+
 - **A sheet whose route cannot run is moved only onto one that can, and a
   chain that cannot run is no longer used up (GH #521 follow-up).** At
   dispatch two walks moved a sheet along its fallback chain, one for a held

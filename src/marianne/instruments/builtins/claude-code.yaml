@@ -359,6 +359,12 @@ cli:
     startup_gates:
       - pattern: "Is this a project you created or one you trust"
         keys: ["Down", "Enter"]
+      # Claude Code 2.1.353 reworded the dialog to "Trust this folder?"
+      # with "No, exit" still pre-selected. Matched only while the cursor is
+      # on "No, exit", so Down+Enter always lands on "Yes, I trust this
+      # folder" (captured from 2.1.354, 2026-12-22).
+      - pattern: 'Trust this folder\?[\s\S]*❯\s*No, exit'
+        keys: ["Down", "Enter"]
       # First-ever --dangerously-skip-permissions use shows an acceptance
       # dialog; "Yes, I accept" is reached with Down+Enter on v2.x.
       - pattern: "Bypass Permissions mode"
